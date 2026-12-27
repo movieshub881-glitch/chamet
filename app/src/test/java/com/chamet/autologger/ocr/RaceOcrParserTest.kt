@@ -314,4 +314,88 @@ class RaceOcrParserTest {
             assertEquals("Failed slot for $raw", expected.second, parsed.trackSlot)
         }
     }
+
+    @Test
+    fun `detects YOU LOSE with SUV won Next 3 s and flags YOU WIN outcome anchor without text car`() {
+        val loseDoc = OcrDocument(
+            frameWidth = 899,
+            frameHeight = 1024,
+            blocks = listOf(
+                OcrBlock(
+                    text = "YOU LOSE\nSUV won, Next 3 s",
+                    left = 200, top = 840, right = 700, bottom = 990,
+                    lines = listOf(
+                        OcrLine("YOU LOSE", 250, 845, 650, 910),
+                        OcrLine("SUV won, Next 3 s", 270, 935, 630, 985)
+                    )
+                )
+            )
+        )
+        val loseRes = parser.parse(
+            document = loseDoc,
+            knownLineup = listOf(VehicleType.ORV, VehicleType.SUV, VehicleType.STOCK)
+        )
+        assertEquals(VehicleType.SUV, loseRes.winner)
+        assertEquals(true, loseRes.hasOutcomeBanner)
+        assertEquals(845, loseRes.outcomeAnchorTopY)
+
+        // Real Chamet YOU WIN popup: zero car text anywhere, only YOU WIN + Reward 1 + card totals
+        val winDoc = OcrDocument(
+            frameWidth = 879,
+            frameHeight = 1024,
+            blocks = listOf(
+                OcrBlock(
+                    text = "10,613,391",
+                    left = 130, top = 390, right = 270, bottom = 420,
+                    lines = listOf(OcrLine("10,613,391", 130, 390, 270, 420))
+                ),
+                OcrBlock(
+                    text = "YOU WIN\nReward 1",
+                    left = 260, top = 810, right = 620, bottom = 945,
+                    lines = listOf(
+                        OcrLine("YOU WIN", 270, 815, 610, 880),
+                        OcrLine("Reward 1", 340, 900, 540, 940)
+                    )
+                )
+            )
+        )
+        val winRes = parser.parse(
+            document = winDoc,
+            knownLineup = listOf(VehicleType.ORV, VehicleType.MONSTER, VehicleType.SUV)
+        )
+        assertNull(winRes.winner)
+        assertEquals(true, winRes.hasOutcomeBanner)
+        assertEquals(815, winRes.outcomeAnchorTopY)
+    }
+
+    @Test
+    fun `keeps left-to-right lineup order across 48px integer bucket boundaries`() {
+        val doc = OcrDocument(
+            frameWidth = 1080,
+            frameHeight = 1920,
+            blocks = listOf(
+                OcrBlock(
+                    text = "SUV",
+                    left = 780, top = 456, right = 940, bottom = 496, // centerY = 476 (476/48 = 9)
+                    lines = listOf(OcrLine("SUV", 780, 456, 940, 496))
+                ),
+                OcrBlock(
+                    text = "ORV",
+                    left = 80, top = 464, right = 220, bottom = 504, // centerY = 484 (484/48 = 10!)
+                    lines = listOf(OcrLine("ORV", 80, 464, 220, 504))
+                ),
+                OcrBlock(
+                    text = "MONSTER",
+                    left = 420, top = 462, right = 660, bottom = 502, // centerY = 482 (482/48 = 10!)
+                    lines = listOf(OcrLine("MONSTER", 420, 462, 660, 502))
+                )
+            )
+        )
+
+        val result = parser.parse(doc)
+        assertEquals(
+            listOf(VehicleType.ORV, VehicleType.MONSTER, VehicleType.SUV),
+            result.vehicles
+        )
+    }
 }

@@ -38,7 +38,7 @@ object FuzzyMatcher {
         "VOTE", "BET", "WIN", "WINS", "WON", "WINNER", "WINNING", "LOSE", "LOST",
         "VICTORY", "DEFEAT", "CONGRATULATIONS", "CONGRATS", "TRY", "AGAIN", "REWARD",
         "REWARDS", "CLAIM", "YOU", "GAME", "RACE", "TRACK", "ROUND", "TIME",
-        "TRUCK", "RACING", "FAST", "DIAMOND", "DIAMONDS", "PLACE", "YOUWIN", "YOULOSE"
+        "TRUCK", "RACING", "FAST", "DIAMOND", "DIAMONDS", "PLACE", "YOUWIN", "YOULOSE", "NEXT"
     )
 
     private val TRACK_ORDERED_CANDIDATES: List<Pair<String, TrackType>> = listOf(
@@ -138,6 +138,10 @@ object FuzzyMatcher {
     private val CURRENCY_AND_NUMBERS_REGEX = Regex(
         """[+\-$€£¥💎🪙×*]?\s*\b\d[\d,.\s]*[KMBkmbxX%]*\b|\b[xX]\d[\d,.]*\b|[+\-$€£¥💎🪙]+"""
     )
+    private val JOINED_VEHICLE_WON_REGEX = Regex(
+        """\b(MONSTER|SPORTS?CAR|SUPERCAR|STOCKCAR|SUPER|SPORT|STOCK|MOTOR|ATV|ORV|SUV|CAR)(W[O0]N|W[I1L]N[S5]?)\b""",
+        RegexOption.IGNORE_CASE
+    )
     private val NON_ALNUM_PUNCT_REGEX = Regex("""[^A-Z0-9\s]""")
     private val MULTI_SPACE_REGEX = Regex("""\s+""")
 
@@ -174,7 +178,10 @@ object FuzzyMatcher {
         val upper = rawText.uppercase()
         // Replace punctuation/symbols with spaces FIRST so attached noise like "SPORT+500" or "STOCK-WIN" splits cleanly
         val spacedPunct = NON_ALNUM_PUNCT_REGEX.replace(upper, " ")
-        val withoutNumbers = CURRENCY_AND_NUMBERS_REGEX.replace(spacedPunct, " ")
+        val splitJoinedWon = JOINED_VEHICLE_WON_REGEX.replace(spacedPunct) { m ->
+            "${m.groupValues[1]} ${m.groupValues[2]}"
+        }
+        val withoutNumbers = CURRENCY_AND_NUMBERS_REGEX.replace(splitJoinedWon, " ")
         val withoutBanners = STATUS_BANNER_PHRASE_REGEX.replace(withoutNumbers, " ")
         return MULTI_SPACE_REGEX.replace(withoutBanners, " ").trim()
     }

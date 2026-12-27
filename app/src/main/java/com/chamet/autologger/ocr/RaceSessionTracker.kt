@@ -42,6 +42,7 @@ class RaceSessionTracker(
     private var lastPrediction: AiPredictionResult? = null
     private var lastLoggedSignature: String? = null
     private var lastLoggedAtMillis: Long = 0L
+    private var nonWinnerFramesSinceLog: Int = 0
     private var lastQuickSaveSignature: String? = null
     private var lastQuickSaveAtMillis: Long = 0L
 
@@ -50,6 +51,8 @@ class RaceSessionTracker(
     private var currentLineup: List<VehicleType> = emptyList()
 
     fun getActiveLineup(): List<VehicleType> = currentLineup
+
+    fun getPendingLineup(): List<VehicleType> = consensusBuffer.getPendingLineup()
 
     fun processFrame(
         frame: ParsedOcrFrame,
@@ -63,6 +66,7 @@ class RaceSessionTracker(
 
         // Reset round dedup lock when a new race lineup or track/slot gets confirmed without a winner
         if (frame.winner == null) {
+            nonWinnerFramesSinceLog++
             val newTrack = consensus.confirmedTrack
             val newSlot = consensus.confirmedSlot
             val newLineup = consensus.confirmedLineup
@@ -72,9 +76,11 @@ class RaceSessionTracker(
                 newLineup.toSet() != currentLineup.toSet()
             val trackChanged = newTrack != null && currentTrack != null && newTrack != currentTrack
             val slotChanged = newSlot != null && currentSlot != null && newSlot != currentSlot
-            if (lineupChanged || trackChanged || slotChanged) {
+            if (lineupChanged || trackChanged || slotChanged || nonWinnerFramesSinceLog >= 3) {
                 lastLoggedSignature = null
             }
+        } else {
+            nonWinnerFramesSinceLog = 0
         }
 
         if (consensus.confirmedTrack != null) currentTrack = consensus.confirmedTrack
@@ -93,8 +99,7 @@ class RaceSessionTracker(
             if (frame.trackType != null) currentTrack = frame.trackType
             if (frame.trackSlot != null && frame.trackSlot in 1..3) currentSlot = frame.trackSlot
         } else if (frame.winner != null &&
-            currentLineup.size == 3 &&
-            frame.winner !in currentLineup
+            (currentLineup.size < 3 || frame.winner !in currentLineup)
         ) {
             val pendingLineup = consensusBuffer.getPendingLineup()
             if (pendingLineup.size == 3 && frame.winner in pendingLineup) {
@@ -409,6 +414,7 @@ class RaceSessionTracker(
 
         lastLoggedSignature = signature
         lastLoggedAtMillis = nowMillis
+        nonWinnerFramesSinceLog = 0
         if (isManualQuickSave) {
             lastQuickSaveSignature = signature
             lastQuickSaveAtMillis = nowMillis
@@ -439,6 +445,7 @@ class RaceSessionTracker(
         lastPrediction = null
         lastLoggedSignature = null
         lastLoggedAtMillis = 0L
+        nonWinnerFramesSinceLog = 0
         lastQuickSaveSignature = null
         lastQuickSaveAtMillis = 0L
     }

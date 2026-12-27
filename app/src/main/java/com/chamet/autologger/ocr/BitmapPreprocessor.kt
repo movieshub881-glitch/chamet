@@ -8,26 +8,32 @@ import android.graphics.Paint
 
 object BitmapPreprocessor {
 
+    data class PreparedFramePair(
+        val ocrBitmap: Bitmap,
+        val colorBitmap: Bitmap
+    )
+
     /**
-     * Crops away system status bar (top) and navigation bar (bottom) regions, scales very large
-     * screenshots to a safe in-memory ceiling, and applies optional subtle contrast enhancement
-     * without blowing out colored/glowing game outcome banners ("YOU WIN" / "YOU LOSE").
+     * Crops away only the top status bar (never the bottom edge, because Chamet's Play-mode
+     * "YOU LOSE / <CAR> won, Next 3 s" line sits near the very bottom of the sheet), scales
+     * oversized screenshots to a safe in-memory ceiling, and produces aligned un-contrasted color
+     * and contrast-enhanced OCR bitmaps in the exact same coordinate space.
      *
-     * Note: The caller owns recycling both input and output bitmaps. Zero files touch disk.
+     * Caller owns recycling input and output bitmaps. Zero files touch disk.
      */
-    fun prepareForOcr(
+    fun prepareFrameBitmaps(
         source: Bitmap,
         cropSystemBars: Boolean = true,
         enhanceContrast: Boolean = true
-    ): Bitmap {
+    ): PreparedFramePair {
         val srcW = source.width.coerceAtLeast(1)
         val srcH = source.height.coerceAtLeast(1)
 
-        val topCrop = if (cropSystemBars && srcH >= 400) (srcH * 0.03f).toInt() else 0
-        val bottomCrop = if (cropSystemBars && srcH >= 400) (srcH * 0.05f).toInt() else 0
-        val cropHeight = (srcH - topCrop - bottomCrop).coerceAtLeast(1)
+        // Never crop bottom edge: Play-mode "YOU LOSE / SUV won, Next 3 s" sits at ~96% height.
+        val topCrop = if (cropSystemBars && srcH >= 400) (srcH * 0.02f).toInt() else 0
+        val cropHeight = (srcH - topCrop).coerceAtLeast(1)
 
-        val cropped = if (topCrop > 0 || bottomCrop > 0) {
+        val cropped = if (topCrop > 0) {
             Bitmap.createBitmap(source, 0, topCrop, srcW, cropHeight)
         } else {
             source.copy(Bitmap.Config.ARGB_8888, false)
@@ -35,7 +41,7 @@ object BitmapPreprocessor {
 
         // Bound max width to 1280px to reduce memory pressure while preserving crisp game font strokes
         val maxDim = 1280
-        val scaled = if (cropped.width > maxDim) {
+        val colorBitmap = if (cropped.width > maxDim) {
             val ratio = maxDim.toFloat() / cropped.width.toFloat()
             val targetH = (cropped.height * ratio).toInt().coerceAtLeast(1)
             val resized = Bitmap.createScaledBitmap(cropped, maxDim, targetH, true)
@@ -48,10 +54,14 @@ object BitmapPreprocessor {
         }
 
         if (!enhanceContrast) {
-            return scaled
+            return PreparedFramePair(ocrBitmap = colorBitmap, colorBitmap = colorBitmap)
         }
 
-        val enhanced = Bitmap.createBitmap(scaled.width, scaled.height, Bitmap.Config.ARGB_8888)
+        val enhanced = Bitmap.createBitmap(
+            colorBitmap.width,
+            colorBitmap.height,
+            Bitmap.Config.ARGB_8888
+        )
         val canvas = Canvas(enhanced)
         val contrast = 1.14f
         val brightness = -8f
@@ -66,9 +76,24 @@ object BitmapPreprocessor {
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             colorFilter = ColorMatrixColorFilter(matrix)
         }
-        canvas.drawBitmap(scaled, 0f, 0f, paint)
-        scaled.recycle()
+        canvas.drawBitmap(colorBitmap, 0f, 0f, paint)
 
-        return enhanced
+        return PreparedFramePair(ocrBitmap = enhanced, colorBitmap = colorBitmap)
+    }
+
+    fun prepareForOcr(
+        source: Bitmap,
+        cropSystemBars: Boolean = true,
+        enhanceContrast: Boolean = true
+    ): Bitmap {
+        val pair = prepareFrameBitmaps(
+            source = source,
+            cropSystemBars = cropSystemBars,
+            enhanceContrast = enhanceContrast
+        )
+        if (pair.ocrBitmap !== pair.colorBitmap && !pair.colorBitmap.isRecycled) {
+            pair.colorBitmap.recycle()
+        }
+        return pair.ocrBitmap
     }
 }

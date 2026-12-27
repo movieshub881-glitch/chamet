@@ -54,7 +54,9 @@ data class ParsedOcrFrame(
     val vehicles: List<VehicleType>,
     val winner: VehicleType?,
     val rawText: String,
-    val debugSummary: String = ""
+    val debugSummary: String = "",
+    val hasOutcomeBanner: Boolean = false,
+    val outcomeAnchorTopY: Int? = null
 ) {
     val isCompleteRaceResult: Boolean
         get() = trackType != null && trackSlot in 1..3 && vehicles.size == 3 && winner != null
@@ -196,13 +198,17 @@ class RaceOcrParser {
             else -> emptySet()
         }
 
-        val (winner, winnerLineIndices, winnerDiag) = detectWinner(
+        val winnerResult = detectWinner(
             vehicleHits = mergedVehicleHits,
             lines = indexedLines,
             allowedLineup = activeLineupForValidation,
             frameWidth = document.frameWidth,
             frameHeight = document.frameHeight
         )
+        val winner = winnerResult.winner
+        val winnerLineIndices = winnerResult.winnerLineIndices
+        val winnerDiag = winnerResult.diagnostic
+
         val vehicleHits = selectTopVehicles(mergedVehicleHits, winnerLineIndices)
         val vehicles = vehicleHits.map { it.vehicle }
 
@@ -225,7 +231,9 @@ class RaceOcrParser {
             vehicles = vehicles,
             winner = winner,
             rawText = rawText,
-            debugSummary = debugSummary
+            debugSummary = debugSummary,
+            hasOutcomeBanner = winnerResult.hasOutcomeBanner,
+            outcomeAnchorTopY = winnerResult.outcomeAnchorTopY
         )
     }
 
@@ -573,7 +581,9 @@ class RaceOcrParser {
     private data class WinnerDetectionResult(
         val winner: VehicleType?,
         val winnerLineIndices: Set<Int>,
-        val diagnostic: String
+        val diagnostic: String,
+        val hasOutcomeBanner: Boolean = false,
+        val outcomeAnchorTopY: Int? = null
     )
 
     private fun detectWinner(
@@ -587,7 +597,9 @@ class RaceOcrParser {
         val anchors = mutableListOf<WinnerAnchor>()
 
         lines.forEach { info ->
-            val upper = info.line.text.uppercase()
+            val upper = JOINED_CAR_WON_ANCHOR_REGEX.replace(info.line.text.uppercase()) { m ->
+                "${m.groupValues[1]} ${m.groupValues[2]}"
+            }
             if (WIN_RATE_NOISE_REGEX.containsMatchIn(upper)) {
                 return@forEach
             }
@@ -619,12 +631,17 @@ class RaceOcrParser {
         }
 
         if (anchors.isEmpty()) {
-            return WinnerDetectionResult(null, winnerLineIndices, "NoAnchor")
+            return WinnerDetectionResult(null, winnerLineIndices, "NoAnchor", hasOutcomeBanner = false, outcomeAnchorTopY = null)
         }
 
         val sortedAnchors = anchors.sortedWith(
             compareBy<WinnerAnchor>({ it.tier }, { it.lineInfo.line.top })
         )
+        val preferredOutcomeTopY = (
+            sortedAnchors.firstOrNull { it.tier == 2 }
+                ?: sortedAnchors.maxByOrNull { it.lineInfo.line.top }
+                ?: sortedAnchors.first()
+            ).lineInfo.line.top
 
         // First try restricting strictly to active lineup; if zero matches are found (e.g. stale
         // lineup from a previous race), retry across all vehicle hits so valid popup winners aren't dropped.
@@ -662,9 +679,11 @@ class RaceOcrParser {
                         )
                     ).first()
                     return WinnerDetectionResult(
-                        bestStripped.value,
-                        winnerLineIndices,
-                        "T${anchor.tier}-Line(p$passIdx)"
+                        winner = bestStripped.value,
+                        winnerLineIndices = winnerLineIndices,
+                        diagnostic = "T${anchor.tier}-Line(p$passIdx)",
+                        hasOutcomeBanner = true,
+                        outcomeAnchorTopY = preferredOutcomeTopY
                     )
                 }
 
@@ -679,9 +698,11 @@ class RaceOcrParser {
                     )
                 if (hitsOnLine.isNotEmpty()) {
                     return WinnerDetectionResult(
-                        hitsOnLine.first().vehicle,
-                        winnerLineIndices,
-                        "T${anchor.tier}-Elem(p$passIdx)"
+                        winner = hitsOnLine.first().vehicle,
+                        winnerLineIndices = winnerLineIndices,
+                        diagnostic = "T${anchor.tier}-Elem(p$passIdx)",
+                        hasOutcomeBanner = true,
+                        outcomeAnchorTopY = preferredOutcomeTopY
                     )
                 }
             }
@@ -728,9 +749,11 @@ class RaceOcrParser {
                     ).first()
                     winnerLineIndices.add(best.hit.element.lineIndex)
                     return WinnerDetectionResult(
-                        best.hit.vehicle,
-                        winnerLineIndices,
-                        "T${anchor.tier}-Zone(p$passIdx)"
+                        winner = best.hit.vehicle,
+                        winnerLineIndices = winnerLineIndices,
+                        diagnostic = "T${anchor.tier}-Zone(p$passIdx)",
+                        hasOutcomeBanner = true,
+                        outcomeAnchorTopY = preferredOutcomeTopY
                     )
                 }
 
@@ -764,16 +787,24 @@ class RaceOcrParser {
                     ).first()
                     winnerLineIndices.add(best.third.second.first)
                     return WinnerDetectionResult(
-                        best.third.second.second,
-                        winnerLineIndices,
-                        "T${anchor.tier}-San(p$passIdx)"
+                        winner = best.third.second.second,
+                        winnerLineIndices = winnerLineIndices,
+                        diagnostic = "T${anchor.tier}-San(p$passIdx)",
+                        hasOutcomeBanner = true,
+                        outcomeAnchorTopY = preferredOutcomeTopY
                     )
                 }
             }
         }
 
         val diagMsg = "Anchors=${anchors.size},Allowed=${allowedLineup.size},Hits=${vehicleHits.size}"
-        return WinnerDetectionResult(null, winnerLineIndices, diagMsg)
+        return WinnerDetectionResult(
+            winner = null,
+            winnerLineIndices = winnerLineIndices,
+            diagnostic = diagMsg,
+            hasOutcomeBanner = true,
+            outcomeAnchorTopY = preferredOutcomeTopY
+        )
     }
 
     private data class ZoneMatchCandidate(
@@ -795,13 +826,36 @@ class RaceOcrParser {
     }
 
     private fun sortAndDedupeVehicles(hits: List<VehicleHit>): List<VehicleHit> {
-        val sorted = hits.sortedWith(
-            compareBy<VehicleHit>(
-                { it.element.centerY / ROW_BUCKET_PX },
-                { it.element.centerX },
-                { it.distance }
+        if (hits.isEmpty()) return emptyList()
+        val ySorted = hits.sortedBy { it.element.centerY }
+        val rowClusters = mutableListOf<MutableList<VehicleHit>>()
+        for (hit in ySorted) {
+            val currentRow = rowClusters.lastOrNull()
+            if (currentRow == null) {
+                rowClusters.add(mutableListOf(hit))
+            } else {
+                val anchorY = currentRow.first().element.centerY
+                val rowTol = maxOf(
+                    ROW_BUCKET_PX,
+                    currentRow.first().element.height * 2,
+                    hit.element.height * 2
+                )
+                if (abs(hit.element.centerY - anchorY) <= rowTol) {
+                    currentRow.add(hit)
+                } else {
+                    rowClusters.add(mutableListOf(hit))
+                }
+            }
+        }
+
+        val sorted = rowClusters.flatMap { cluster ->
+            cluster.sortedWith(
+                compareBy<VehicleHit>(
+                    { it.element.centerX },
+                    { it.distance }
+                )
             )
-        )
+        }
         val seen = LinkedHashSet<VehicleType>()
         val result = mutableListOf<VehicleHit>()
         for (hit in sorted) {
@@ -835,6 +889,9 @@ class RaceOcrParser {
         private val PURE_SLOT_TOKEN_REGEX =
             Regex("""^[#(\[]*([123])[)\].:]*$""")
 
+        private val JOINED_CAR_WON_ANCHOR_REGEX =
+            Regex("""\b(MONSTER|SPORTS?CAR|SUPERCAR|STOCKCAR|SUPER|SPORT|STOCK|MOTOR|ATV|ORV|SUV|CAR)(W[O0]N|W[I1L]N[S5]?)\b""")
+
         // Tier 1: Explicit race winner banners
         private val TIER1_WINNER_REGEX =
             Regex("""\b(W[I1L]NNER|CHAMP[I1L][O0]N|V[I1L]CT[O0]RY|1ST\s+PLAC[E3]|N[O0]\.?\s*1|F[I1L]R[S5]T|W[I1L]N[S5])\b""")
@@ -843,9 +900,9 @@ class RaceOcrParser {
         private val TIER2_OUTCOME_REGEX =
             Regex("""\b((?:[YV][O0]?U|U)\s*W[I1L]N[S5]?|(?:[YV][O0]?U|U)\s*W[O0]N|(?:[YV][O0]?U|U)\s*L[O0][S5][E3]|C[O0]NGRATULAT[I1L][O0]N[S5]?|C[O0]NGRAT[S5]?|D[E3]F[E3]AT|TRY\s*AGA[I1L]N)\b""")
 
-        // Tier 3: Standalone single-word & button fallbacks (so "CLAIM" / "REWARD" at top don't outrank "YOU WIN")
+        // Tier 3: Standalone single-word & countdown fallbacks (e.g. "SUV won, Next 3 s", "Reward")
         private val TIER3_FALLBACK_REGEX =
-            Regex("""\b(1ST|W[O0]N|L[O0][S5][E3]|L[O0][S5]T|W[I1L]N|CLA[I1L]M|R[E3]WARD[S5]?)\b""")
+            Regex("""\b(1ST|W[O0]N|L[O0][S5][E3]|L[O0][S5]T|W[I1L]N|CLA[I1L]M|R[E3]WARD[S5]?|NEXT\s*\d+\s*S)\b""")
 
         // Only exclude explicit player-bet summary lines from being treated as winner indicators;
         // do NOT discard lines containing bare "BET" if they also carry a winner/outcome banner.

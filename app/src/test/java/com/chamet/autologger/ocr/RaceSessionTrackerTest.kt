@@ -203,4 +203,83 @@ class RaceSessionTrackerTest {
         assertEquals(1, res.loggedRound?.trackSlot)
         assertEquals(VehicleType.STOCK, res.loggedRound?.winner)
     }
+
+    @Test
+    fun `cold-start single pre-race frame pending lineup promotes cleanly on YOU WIN visual winner`() {
+        val tracker = RaceSessionTracker()
+        val brain = AiBrainState()
+
+        val firstPreRace = ParsedOcrFrame(
+            trackType = TrackType.EXP,
+            trackSlot = 2,
+            vehicles = listOf(VehicleType.ORV, VehicleType.MONSTER, VehicleType.SUV),
+            winner = null,
+            rawText = "EXP 2\nORV MONSTER SUV"
+        )
+        val pendingStep = tracker.processFrame(
+            firstPreRace,
+            emptyList(),
+            brain,
+            isAutoCapture = true,
+            nowMillis = 5_000L
+        )
+        assertEquals(FrameStatus.PENDING_CONSENSUS, pendingStep.status)
+        assertEquals(listOf(VehicleType.ORV, VehicleType.MONSTER, VehicleType.SUV), tracker.getPendingLineup())
+
+        // Visual podium matcher resolves SUV even though YOU WIN screen has zero vehicle text
+        val youWinResolved = ParsedOcrFrame(
+            trackType = null,
+            trackSlot = null,
+            vehicles = emptyList(),
+            winner = VehicleType.SUV,
+            rawText = "10,613,391\n17,140,132\n35,927,550\nYOU WIN\nReward 1",
+            hasOutcomeBanner = true,
+            outcomeAnchorTopY = 780
+        )
+        val res = tracker.processFrame(
+            youWinResolved,
+            emptyList(),
+            brain,
+            isAutoCapture = true,
+            nowMillis = 18_000L
+        )
+        assertEquals(FrameStatus.ROUND_LOGGED, res.status)
+        assertEquals(TrackType.EXP, res.loggedRound?.trackType)
+        assertEquals(2, res.loggedRound?.trackSlot)
+        assertEquals(VehicleType.SUV, res.loggedRound?.winner)
+    }
+
+    @Test
+    fun `consecutive identical races log properly after sustained non-winner frames`() {
+        val tracker = RaceSessionTracker()
+        val brain = AiBrainState()
+        val preFrame = ParsedOcrFrame(
+            trackType = TrackType.HIGH,
+            trackSlot = 1,
+            vehicles = listOf(VehicleType.ORV, VehicleType.MONSTER, VehicleType.SUV),
+            winner = null,
+            rawText = "HIGH 1"
+        )
+        val winFrame = ParsedOcrFrame(
+            trackType = null,
+            trackSlot = null,
+            vehicles = emptyList(),
+            winner = VehicleType.SUV,
+            rawText = "YOU WIN\nReward 1",
+            hasOutcomeBanner = true
+        )
+
+        tracker.processFrame(preFrame, emptyList(), brain, true, nowMillis = 1_000L)
+        tracker.processFrame(preFrame, emptyList(), brain, true, nowMillis = 4_000L)
+        val log1 = tracker.processFrame(winFrame, emptyList(), brain, true, nowMillis = 12_000L)
+        assertEquals(FrameStatus.ROUND_LOGGED, log1.status)
+
+        // 3 consecutive non-winner frames simulate a brand new race cycle even with identical track & lineup
+        tracker.processFrame(preFrame, listOf(log1.loggedRound!!), log1.updatedBrainState!!, true, nowMillis = 20_000L)
+        tracker.processFrame(preFrame, listOf(log1.loggedRound!!), log1.updatedBrainState!!, true, nowMillis = 23_000L)
+        tracker.processFrame(preFrame, listOf(log1.loggedRound!!), log1.updatedBrainState!!, true, nowMillis = 26_000L)
+
+        val log2 = tracker.processFrame(winFrame, listOf(log1.loggedRound!!), log1.updatedBrainState!!, true, nowMillis = 36_000L)
+        assertEquals(FrameStatus.ROUND_LOGGED, log2.status)
+    }
 }

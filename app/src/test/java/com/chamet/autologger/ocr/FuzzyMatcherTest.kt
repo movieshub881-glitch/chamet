@@ -62,8 +62,15 @@ class FuzzyMatcherTest {
         )
         assertEquals(listOf(VehicleType.MONSTER), loseExtracted.map { it.value })
 
+        val chametLoseLine = FuzzyMatcher.extractVehiclesFromWinnerZoneText("SUV won, Next 3 s")
+        assertEquals(listOf(VehicleType.SUV), chametLoseLine.map { it.value })
+
+        val joinedWon = FuzzyMatcher.extractVehiclesFromWinnerZoneText("SUVWON, Next 3 s")
+        assertEquals(listOf(VehicleType.SUV), joinedWon.map { it.value })
+
         assertEquals("", FuzzyMatcher.stripStatusBannersAndNumbers("YOU WIN +500 CLAIM"))
         assertEquals("", FuzzyMatcher.stripStatusBannersAndNumbers("YOU LOSE TRY AGAIN"))
+        assertEquals("", FuzzyMatcher.stripStatusBannersAndNumbers("Reward 1"))
     }
 
     @Test

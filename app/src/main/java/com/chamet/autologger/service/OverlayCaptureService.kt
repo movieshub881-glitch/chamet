@@ -5,6 +5,8 @@ import android.app.Activity
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -27,6 +29,7 @@ import android.view.WindowManager
 import android.widget.ImageButton
 import android.widget.ProgressBar
 import android.widget.TextView
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.lifecycle.LifecycleService
 import androidx.lifecycle.lifecycleScope
@@ -40,6 +43,7 @@ import com.chamet.autologger.domain.model.VehicleType
 import com.chamet.autologger.ocr.BitmapPreprocessor
 import com.chamet.autologger.ocr.FrameStatus
 import com.chamet.autologger.ocr.MlKitTextScanner
+import com.chamet.autologger.ocr.PodiumWinnerMatcher
 import com.chamet.autologger.ocr.RaceSessionTracker
 import com.chamet.autologger.ocr.SessionFrameUpdate
 import com.chamet.autologger.ui.MainActivity
@@ -111,6 +115,7 @@ class OverlayCaptureService : LifecycleService() {
     private var btnQuickWinCar2: MaterialButton? = null
     private var btnQuickWinCar3: MaterialButton? = null
     private var debugOcrPanel: View? = null
+    private var btnCopyDebugOcr: MaterialButton? = null
     private var txtDebugMatched: TextView? = null
     private var txtDebugRawOcr: TextView? = null
     private var btnCaptureNow: MaterialButton? = null
@@ -519,11 +524,11 @@ class OverlayCaptureService : LifecycleService() {
         rawBitmap: Bitmap,
         isAutoCapture: Boolean
     ): SessionFrameUpdate {
-        var processedBitmap: Bitmap? = null
+        var framePair: BitmapPreprocessor.PreparedFramePair? = null
         try {
             val useContrast = app.preferences.contrastEnhancementEnabled
-            processedBitmap = withContext(Dispatchers.Default) {
-                BitmapPreprocessor.prepareForOcr(
+            framePair = withContext(Dispatchers.Default) {
+                BitmapPreprocessor.prepareFrameBitmaps(
                     source = rawBitmap,
                     cropSystemBars = true,
                     enhanceContrast = useContrast
@@ -534,17 +539,68 @@ class OverlayCaptureService : LifecycleService() {
                 rawBitmap.recycle()
             }
 
-            val document = textScanner.recognizeDocument(processedBitmap)
+            val ocrBitmap = framePair.ocrBitmap
+            val colorBitmap = framePair.colorBitmap
+            val knownLineupForParse = app.sessionTracker.getActiveLineup()
+                .takeIf { it.size == 3 }
+                ?: app.sessionTracker.getPendingLineup().takeIf { it.size == 3 }
+                ?: emptyList()
 
-            if (!processedBitmap.isRecycled) {
-                processedBitmap.recycle()
-            }
-
-            val parsed = withContext(Dispatchers.Default) {
+            val document = textScanner.recognizeDocument(ocrBitmap)
+            var parsed = withContext(Dispatchers.Default) {
                 app.ocrParser.parse(
                     document = document,
-                    knownLineup = app.sessionTracker.getActiveLineup()
+                    knownLineup = knownLineupForParse
                 )
+            }
+
+            // Un-contrasted OCR pass if contrasted OCR missed winner text on stylized outcome banners
+            if (useContrast &&
+                ocrBitmap !== colorBitmap &&
+                parsed.winner == null &&
+                (parsed.hasOutcomeBanner || (parsed.trackType == null && parsed.vehicles.size < 3))
+            ) {
+                val rawDoc = textScanner.recognizeDocument(colorBitmap)
+                val rawParsed = withContext(Dispatchers.Default) {
+                    app.ocrParser.parse(
+                        document = rawDoc,
+                        knownLineup = knownLineupForParse
+                    )
+                }
+                if (rawParsed.winner != null ||
+                    (rawParsed.hasOutcomeBanner && !parsed.hasOutcomeBanner) ||
+                    (rawParsed.vehicles.size > parsed.vehicles.size && rawParsed.trackType != null)
+                ) {
+                    parsed = rawParsed
+                }
+            }
+
+            // Visual podium-to-card winner resolution for "YOU WIN" (which displays no vehicle name
+            // text) and as a backup when "YOU LOSE / <CAR> won" text is partially occluded.
+            if (parsed.winner == null && parsed.hasOutcomeBanner && knownLineupForParse.size == 3) {
+                val visualMatch = withContext(Dispatchers.Default) {
+                    PodiumWinnerMatcher.matchWinningCard(
+                        colorBitmap = colorBitmap,
+                        outcomeAnchorTopY = parsed.outcomeAnchorTopY
+                    )
+                }
+                if (visualMatch != null) {
+                    val matchedCar = knownLineupForParse.getOrNull(visualMatch.cardIndex)
+                    if (matchedCar != null) {
+                        val visualNote = String.format(
+                            Locale.US,
+                            "VisualPodium=C%d:%s(s=%.2f,m=%.2f)",
+                            visualMatch.cardIndex + 1,
+                            matchedCar.name,
+                            visualMatch.confidence,
+                            visualMatch.marginOverSecond
+                        )
+                        parsed = parsed.copy(
+                            winner = matchedCar,
+                            debugSummary = "${parsed.debugSummary} | $visualNote"
+                        )
+                    }
+                }
             }
 
             if (app.preferences.debugOcrOverlayEnabled) {
@@ -586,8 +642,13 @@ class OverlayCaptureService : LifecycleService() {
             if (!rawBitmap.isRecycled) {
                 rawBitmap.recycle()
             }
-            if (processedBitmap != null && !processedBitmap.isRecycled) {
-                processedBitmap.recycle()
+            framePair?.let { pair ->
+                if (!pair.ocrBitmap.isRecycled) {
+                    pair.ocrBitmap.recycle()
+                }
+                if (pair.colorBitmap !== pair.ocrBitmap && !pair.colorBitmap.isRecycled) {
+                    pair.colorBitmap.recycle()
+                }
             }
         }
     }
@@ -778,8 +839,25 @@ class OverlayCaptureService : LifecycleService() {
         btnQuickWinCar3 = view.findViewById(R.id.btnQuickWinCar3)
 
         debugOcrPanel = view.findViewById(R.id.debugOcrPanel)
+        btnCopyDebugOcr = view.findViewById(R.id.btnCopyDebugOcr)
         txtDebugMatched = view.findViewById(R.id.txtDebugMatched)
         txtDebugRawOcr = view.findViewById(R.id.txtDebugRawOcr)
+
+        btnCopyDebugOcr?.setOnClickListener {
+            val st = OverlayStateBus.state.value
+            val dump = buildString {
+                appendLine("STATUS: ${st.statusMessage}")
+                appendLine("MATCHED: ${st.cleanedOcrDebugText.ifBlank { "--" }}")
+                appendLine("RAW:")
+                append(st.rawOcrDebugText.ifBlank { "--" })
+            }
+            try {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("ChametOCRDebug", dump))
+                Toast.makeText(this, "Copied OCR debug", Toast.LENGTH_SHORT).show()
+            } catch (_: Throwable) {
+            }
+        }
 
         btnCaptureNow = view.findViewById(R.id.btnOverlayCapture)
         btnOpenHistory = view.findViewById(R.id.btnOverlayHistory)

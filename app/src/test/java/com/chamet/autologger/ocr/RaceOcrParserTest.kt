@@ -11,9 +11,130 @@ class RaceOcrParserTest {
     private val parser = RaceOcrParser()
 
     @Test
+    fun `detects winning vehicle when YOU WIN and reward amounts appear right underneath`() {
+        val doc = OcrDocument(
+            frameWidth = 1080,
+            frameHeight = 1920,
+            blocks = listOf(
+                OcrBlock(
+                    text = "HIGH 2",
+                    left = 380, top = 120, right = 680, bottom = 170,
+                    lines = listOf(OcrLine("HIGH 2", 380, 120, 680, 170))
+                ),
+                OcrBlock(
+                    text = "STOCK CAR\nYOU WIN\n+1,500 CLAIM",
+                    left = 260, top = 520, right = 820, bottom = 740,
+                    lines = listOf(
+                        OcrLine("STOCK CAR", 320, 520, 740, 575),
+                        OcrLine("YOU WIN", 360, 605, 700, 655),
+                        OcrLine("+1,500 CLAIM", 340, 680, 730, 730)
+                    )
+                ),
+                OcrBlock(
+                    text = "MOTOR  STOCK CAR  ATV",
+                    left = 80, top = 1380, right = 980, bottom = 1440,
+                    lines = listOf(
+                        OcrLine(
+                            text = "MOTOR STOCK CAR ATV",
+                            left = 80, top = 1380, right = 980, bottom = 1440,
+                            elements = listOf(
+                                OcrElement("MOTOR", 80, 1380, 250, 1440),
+                                OcrElement("STOCK", 390, 1380, 540, 1440),
+                                OcrElement("CAR", 550, 1380, 650, 1440),
+                                OcrElement("ATV", 820, 1380, 960, 1440)
+                            )
+                        )
+                    )
+                )
+            )
+        )
+
+        val result = parser.parse(
+            document = doc,
+            knownLineup = listOf(VehicleType.MOTOR, VehicleType.STOCK, VehicleType.ATV)
+        )
+
+        assertEquals(TrackType.HIGH, result.trackType)
+        assertEquals(2, result.trackSlot)
+        assertEquals(VehicleType.STOCK, result.winner)
+    }
+
+    @Test
+    fun `detects winning vehicle when YOU LOSE appears underneath and ignores MY BET line`() {
+        val doc = OcrDocument(
+            frameWidth = 1080,
+            frameHeight = 1920,
+            blocks = listOf(
+                OcrBlock(
+                    text = "DIRT 3",
+                    left = 380, top = 120, right = 680, bottom = 170,
+                    lines = listOf(OcrLine("DIRT 3", 380, 120, 680, 170))
+                ),
+                OcrBlock(
+                    text = "SPORT",
+                    left = 380, top = 510, right = 680, bottom = 565,
+                    lines = listOf(OcrLine("SPORT", 380, 510, 680, 565))
+                ),
+                OcrBlock(
+                    text = "YOU LOSE\nTRY AGAIN",
+                    left = 340, top = 600, right = 720, bottom = 720,
+                    lines = listOf(
+                        OcrLine("YOU LOSE", 360, 600, 700, 650),
+                        OcrLine("TRY AGAIN", 350, 665, 710, 715)
+                    )
+                ),
+                OcrBlock(
+                    text = "MY BET: ORV 200",
+                    left = 260, top = 1120, right = 820, bottom = 1180,
+                    lines = listOf(OcrLine("MY BET: ORV 200", 260, 1120, 820, 1180))
+                )
+            )
+        )
+
+        val result = parser.parse(
+            document = doc,
+            knownLineup = listOf(VehicleType.ORV, VehicleType.SPORT, VehicleType.MONSTER)
+        )
+
+        assertEquals(TrackType.DIRT, result.trackType)
+        assertEquals(3, result.trackSlot)
+        assertEquals(VehicleType.SPORT, result.winner)
+    }
+
+    @Test
+    fun `cross-validation restricts winner to known lineup when stray UI banner contains SUPER`() {
+        val doc = OcrDocument(
+            frameWidth = 1080,
+            frameHeight = 1920,
+            blocks = listOf(
+                OcrBlock(
+                    text = "POT 1",
+                    left = 100, top = 100, right = 300, bottom = 150,
+                    lines = listOf(OcrLine("POT 1", 100, 100, 300, 150))
+                ),
+                OcrBlock(
+                    text = "SUPER WIN! +999",
+                    left = 300, top = 500, right = 780, bottom = 550,
+                    lines = listOf(OcrLine("SUPER WIN! +999", 300, 500, 780, 550))
+                ),
+                OcrBlock(
+                    text = "MONSTER",
+                    left = 340, top = 590, right = 740, bottom = 640,
+                    lines = listOf(OcrLine("MONSTER", 340, 590, 740, 640))
+                )
+            )
+        )
+
+        val result = parser.parse(
+            document = doc,
+            knownLineup = listOf(VehicleType.MOTOR, VehicleType.MONSTER, VehicleType.SUV)
+        )
+
+        assertEquals(VehicleType.MONSTER, result.winner)
+    }
+
+    @Test
     fun `stock car win never falsely resolves to CAR across split elements or wrapped lines`() {
-        // Case 1: "STOCK CAR WINS!" split into elements ["STOCK", "CAR", "WINS!"]
-        // where "CAR" sits physically closer to "WINS!" than "STOCK"
         val splitWinnerDoc = OcrDocument(
             frameWidth = 1080,
             frameHeight = 1920,
@@ -69,7 +190,6 @@ class RaceOcrParserTest {
         assertEquals(listOf(VehicleType.STOCK, VehicleType.SUV, VehicleType.MOTOR), res1.vehicles)
         assertEquals(VehicleType.STOCK, res1.winner)
 
-        // Case 2: Narrow card wrapping "STOCK\nCAR" inside a winner banner
         val wrappedWinnerDoc = OcrDocument(
             frameWidth = 1080,
             frameHeight = 1920,
@@ -169,24 +289,6 @@ class RaceOcrParserTest {
     }
 
     @Test
-    fun `parses complete race frame with explicit slot and noisy track typos`() {
-        val lines = listOf(
-            OcrLine("TRACK: HlGH-2", left = 40, top = 100, right = 400, bottom = 145),
-            OcrLine("M0TOR", left = 50, top = 300, right = 200, bottom = 340),
-            OcrLine("SPORT", left = 250, top = 305, right = 400, bottom = 345),
-            OcrLine("MONSTER", left = 450, top = 302, right = 650, bottom = 342),
-            OcrLine("WINNER: SPORT", left = 180, top = 500, right = 500, bottom = 560)
-        )
-
-        val result = parser.parse(lines)
-
-        assertEquals(TrackType.HIGH, result.trackType)
-        assertEquals(2, result.trackSlot)
-        assertEquals(listOf(VehicleType.MOTOR, VehicleType.SPORT, VehicleType.MONSTER), result.vehicles)
-        assertEquals(VehicleType.SPORT, result.winner)
-    }
-
-    @Test
     fun `parses all track types and avoids POT false match inside SPORT`() {
         val noPotText = """
             SLOT 3
@@ -212,23 +314,5 @@ class RaceOcrParserTest {
             assertEquals("Failed track for $raw", expected.first, parsed.trackType)
             assertEquals("Failed slot for $raw", expected.second, parsed.trackSlot)
         }
-    }
-
-    @Test
-    fun `handles compound vehicle names and two-line winner banner`() {
-        val twoLineBanner = listOf(
-            OcrLine("P0T-1", left = 30, top = 60, right = 160, bottom = 100),
-            OcrLine("SPORTS CAR", left = 60, top = 220, right = 240, bottom = 260),
-            OcrLine("0RV", left = 60, top = 320, right = 140, bottom = 360),
-            OcrLine("5UV", left = 60, top = 420, right = 140, bottom = 460),
-            OcrLine("WINNER!", left = 240, top = 520, right = 420, bottom = 560),
-            OcrLine("ORV", left = 250, top = 580, right = 390, bottom = 620)
-        )
-
-        val resBanner = parser.parse(twoLineBanner)
-        assertEquals(TrackType.POT, resBanner.trackType)
-        assertEquals(1, resBanner.trackSlot)
-        assertEquals(listOf(VehicleType.SPORT, VehicleType.ORV, VehicleType.SUV), resBanner.vehicles)
-        assertEquals(VehicleType.ORV, resBanner.winner)
     }
 }

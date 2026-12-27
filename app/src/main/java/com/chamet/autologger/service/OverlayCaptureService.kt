@@ -537,7 +537,10 @@ class OverlayCaptureService : LifecycleService() {
             }
 
             val parsed = withContext(Dispatchers.Default) {
-                app.ocrParser.parse(document)
+                app.ocrParser.parse(
+                    document = document,
+                    knownLineup = app.sessionTracker.getActiveLineup()
+                )
             }
 
             if (app.preferences.debugOcrOverlayEnabled) {

@@ -64,12 +64,30 @@ class RaceSessionTrackerTest {
         assertEquals(100, step3.ocrConfidencePercent)
         assertNotNull(step3.prediction)
 
+        // Stray winner outside active lineup [ORV, SPORT, SUV] must be rejected
+        val strayWinnerFrame = ParsedOcrFrame(
+            trackType = null,
+            trackSlot = null,
+            vehicles = emptyList(),
+            winner = VehicleType.SUPER,
+            rawText = "SUPER WIN"
+        )
+        val strayCheck = tracker.processFrame(
+            frame = strayWinnerFrame,
+            history = emptyList(),
+            brainState = brain,
+            isAutoCapture = true,
+            nowMillis = 1_007_500L
+        )
+        assertEquals(FrameStatus.LIVE_PREDICTION_READY, strayCheck.status)
+        assertNull(strayCheck.loggedRound)
+
         val winnerFrame = ParsedOcrFrame(
             trackType = null,
             trackSlot = null,
             vehicles = emptyList(),
             winner = VehicleType.ORV,
-            rawText = "WINNER ORV"
+            rawText = "ORV\nYOU WIN\n+500"
         )
         val step4 = tracker.processFrame(
             frame = winnerFrame,

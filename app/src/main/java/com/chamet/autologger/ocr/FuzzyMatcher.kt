@@ -34,9 +34,11 @@ object FuzzyMatcher {
         "SPOT", "SORT", "PORT", "PART", "CART", "CARD", "CARE", "STAR", "FAR",
         "BAR", "WAR", "EAR", "JAR", "TAR", "MAR", "SUB", "SUN", "SUM", "OUT",
         "OUR", "OWN", "ONE", "TOP", "TIP", "TAP", "STOP", "SHOP", "SHOW",
-        "PLAY", "CHAT", "GIFT", "COIN", "GOLD", "LIVE", "ROOM", "HOST", "USER",
-        "VOTE", "BET", "WIN", "LOSE", "GAME", "RACE", "TRACK", "ROUND", "TIME",
-        "TRUCK", "RACING", "FAST"
+        "PLAY", "CHAT", "GIFT", "COIN", "COINS", "GOLD", "LIVE", "ROOM", "HOST", "USER",
+        "VOTE", "BET", "WIN", "WINS", "WON", "WINNER", "WINNING", "LOSE", "LOST",
+        "VICTORY", "DEFEAT", "CONGRATULATIONS", "CONGRATS", "TRY", "AGAIN", "REWARD",
+        "REWARDS", "CLAIM", "YOU", "GAME", "RACE", "TRACK", "ROUND", "TIME",
+        "TRUCK", "RACING", "FAST", "DIAMOND", "DIAMONDS", "PLACE"
     )
 
     // Ordered longest / most-specific first
@@ -128,6 +130,17 @@ object FuzzyMatcher {
         Regex("""\b(?:POTHOLES?|POT)\b""") to TrackType.POT
     )
 
+    // Multi-word and single-word game status banners + currency/numeric noise stripped before winner vehicle extraction
+    private val STATUS_BANNER_PHRASE_REGEX = Regex(
+        """\b(?:C[O0]NGRATULAT[I1]ONS|C[O0]NGRATS|TRY\s+AGA[I1]N|Y[O0]U\s+W[I1]N|Y[O0]U\s+L[O0][S5]E|MY\s+BET|T[O0]TAL\s+BET|Y[O0]UR\s+BET|W[I1]NN[I1]NG|W[I1]NNER|V[I1]CT[O0]RY|DEFEAT|CHAMP[I1][O0]N|REWARD[S5]?|CLA[I1]M|L[O0][S5]E|L[O0][S5]T|W[I1]N[S5]?|W[O0]N|BET|D[I1]AM[O0]ND[S5]?|C[O0][I1]N[S5]?|N[O0]\.?\s*1|1ST|F[I1]RST|PLACE)\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val CURRENCY_AND_NUMBERS_REGEX = Regex(
+        """[+\-$€£¥💎🪙×*]?\s*\b\d[\d,.\s]*[KMBkmbxX%]*\b|\b[xX]\d[\d,.]*\b|[+\-$€£¥💎🪙]+"""
+    )
+    private val NON_ALNUM_PUNCT_REGEX = Regex("""[^A-Z0-9\s]""")
+    private val MULTI_SPACE_REGEX = Regex("""\s+""")
+
     private val OCR_CONFUSION_PAIRS: Set<Pair<Char, Char>> = setOf(
         '0' to 'O', 'O' to '0',
         '0' to 'D', 'D' to '0',
@@ -152,6 +165,20 @@ object FuzzyMatcher {
     )
 
     /**
+     * Strips game outcome banners ("YOU WIN", "YOU LOSE", "VICTORY", "DEFEAT", "CONGRATULATIONS",
+     * "TRY AGAIN", "BET", "REWARD", "CLAIM", etc.) and numeric diamond/coin amounts so noisy
+     * player-outcome text never breaks vehicle extraction.
+     */
+    fun stripStatusBannersAndNumbers(rawText: String): String {
+        if (rawText.isBlank()) return ""
+        val upper = rawText.uppercase()
+        val withoutBanners = STATUS_BANNER_PHRASE_REGEX.replace(upper, " ")
+        val withoutNumbers = CURRENCY_AND_NUMBERS_REGEX.replace(withoutBanners, " ")
+        val withoutPunct = NON_ALNUM_PUNCT_REGEX.replace(withoutNumbers, " ")
+        return MULTI_SPACE_REGEX.replace(withoutPunct, " ").trim()
+    }
+
+    /**
      * Scans a line in strict longest-first priority order using word boundaries and masks
      * matched spans so "STOCK CAR" / "SPORTS CAR" / "SUPER CAR" NEVER falsely match "CAR".
      */
@@ -171,7 +198,6 @@ object FuzzyMatcher {
                         matchedText = match.value
                     )
                 )
-                // Mask matched characters with spaces so shorter regexes (like \bCAR\b) never re-match them
                 for (idx in match.range) {
                     buffer.setCharAt(idx, ' ')
                 }
@@ -179,6 +205,52 @@ object FuzzyMatcher {
         }
 
         return matches.sortedBy { it.startIndex }
+    }
+
+    /**
+     * Extracts valid vehicles from noisy winner-zone text by stripping win/loss banners and
+     * currency/numeric amounts first, then running prioritized longest-first matching and
+     * fuzzy fallback on remaining tokens.
+     */
+    fun extractVehiclesFromWinnerZoneText(rawText: String): List<FuzzyMatchResult<VehicleType>> {
+        val sanitized = stripStatusBannersAndNumbers(rawText)
+        if (sanitized.isBlank()) return emptyList()
+
+        val prioritized = extractPrioritizedVehicles(sanitized)
+        if (prioritized.isNotEmpty()) {
+            return prioritized.map { span ->
+                FuzzyMatchResult(span.value, 0, 1.0, span.matchedText)
+            }
+        }
+
+        // Fuzzy fallback on remaining individual or paired tokens (handles noisy game fonts like "ST0CK CAR", "M0NSTER")
+        val tokens = sanitized.split(MULTI_SPACE_REGEX).filter { it.isNotEmpty() }
+        val results = mutableListOf<FuzzyMatchResult<VehicleType>>()
+        var i = 0
+        while (i < tokens.size) {
+            if (i + 1 < tokens.size) {
+                val combined = tokens[i] + tokens[i + 1]
+                val tokB = sanitizeAlphaNumeric(tokens[i + 1])
+                val compoundFuzzy = matchVehicle(combined)
+                if (compoundFuzzy != null &&
+                    compoundFuzzy.value in setOf(
+                        VehicleType.STOCK, VehicleType.SPORT, VehicleType.SUPER,
+                        VehicleType.MONSTER, VehicleType.MOTOR
+                    ) &&
+                    (tokB == "CAR" || tokB == "C4R" || tokB == "TRUCK" || tokB == "BIKE" || tokB == "CYCLE")
+                ) {
+                    results.add(compoundFuzzy)
+                    i += 2
+                    continue
+                }
+            }
+            val single = matchVehicle(tokens[i])
+            if (single != null) {
+                results.add(single)
+            }
+            i++
+        }
+        return results
     }
 
     /**
@@ -226,7 +298,6 @@ object FuzzyMatcher {
         if (cleaned.length < 3 || cleaned in VEHICLE_STOP_WORDS) return null
 
         val normalized = normalizeLookalikes(cleaned, targetIsTrack = false)
-        // Check exact aliases longest-first (STOCKCAR before CAR)
         VEHICLE_ALIASES[cleaned]?.let {
             return FuzzyMatchResult(it, 0, 1.0, rawToken)
         }
@@ -234,7 +305,6 @@ object FuzzyMatcher {
             return FuzzyMatchResult(it, 0, 0.98, rawToken)
         }
 
-        // Guard: never let a compound word containing STOCK/SPORT/SUPER/MONSTER/MOTOR match "CAR"
         val containsSpecificRoot = normalized.contains("STOCK") ||
             normalized.contains("SPORT") ||
             normalized.contains("SUPER") ||
@@ -318,9 +388,8 @@ object FuzzyMatcher {
     }
 
     private fun normalizeLinePreservingSpaces(raw: String, targetIsTrack: Boolean = false): String {
-        val tokens = raw.uppercase().split(Regex("""\s+"""))
+        val tokens = raw.uppercase().split(MULTI_SPACE_REGEX)
         return tokens.joinToString(" ") { tok ->
-            // Keep punctuation at boundaries, normalize inner alphanumeric lookalikes
             val alphaNum = tok.filter { it in 'A'..'Z' || it in '0'..'9' }
             if (alphaNum.length >= 3) {
                 val norm = normalizeLookalikes(alphaNum, targetIsTrack = targetIsTrack)

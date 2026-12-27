@@ -51,6 +51,22 @@ class FuzzyMatcherTest {
     }
 
     @Test
+    fun `strips YOU WIN YOU LOSE and numeric diamond rewards before vehicle extraction`() {
+        val winExtracted = FuzzyMatcher.extractVehiclesFromWinnerZoneText(
+            "CONGRATULATIONS! STOCK CAR YOU WIN +1,500 DIAMONDS CLAIM"
+        )
+        assertEquals(listOf(VehicleType.STOCK), winExtracted.map { it.value })
+
+        val loseExtracted = FuzzyMatcher.extractVehiclesFromWinnerZoneText(
+            "DEFEAT MONSTER Y0U L05E TRY AGAIN BET 200 REWARD 0"
+        )
+        assertEquals(listOf(VehicleType.MONSTER), loseExtracted.map { it.value })
+
+        assertEquals("", FuzzyMatcher.stripStatusBannersAndNumbers("YOU WIN +500 CLAIM"))
+        assertEquals("", FuzzyMatcher.stripStatusBannersAndNumbers("YOU LOSE TRY AGAIN"))
+    }
+
+    @Test
     fun `rejects common English stop words and substring track collisions`() {
         listOf("SPOT", "TOP", "LOT", "LESS", "BEST", "CHAT", "STAR", "LIGHT", "FIRST", "GAME", "LIVE")
             .forEach { word ->

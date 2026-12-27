@@ -49,6 +49,8 @@ class RaceSessionTracker(
     private var currentSlot: Int? = null
     private var currentLineup: List<VehicleType> = emptyList()
 
+    fun getActiveLineup(): List<VehicleType> = currentLineup
+
     fun processFrame(
         frame: ParsedOcrFrame,
         history: List<RaceRound>,
@@ -81,9 +83,18 @@ class RaceSessionTracker(
             currentLineup = consensus.confirmedLineup
         }
 
+        // Cross-validate detected winner against known 3-car lineup so stray UI text cannot override
+        val validatedWinner = frame.winner?.let { candidateWinner ->
+            if (currentLineup.size == 3 && candidateWinner !in currentLineup) {
+                null
+            } else {
+                candidateWinner
+            }
+        }
+
         // If winner detected when lineup has 2 vehicles and winner wasn't in them yet, complete it
-        if (frame.winner != null && currentLineup.size == 2 && frame.winner !in currentLineup) {
-            currentLineup = currentLineup + frame.winner
+        if (validatedWinner != null && currentLineup.size == 2 && validatedWinner !in currentLineup) {
+            currentLineup = currentLineup + validatedWinner
         }
 
         val track = currentTrack
@@ -103,7 +114,7 @@ class RaceSessionTracker(
             null
         }
 
-        if (frame.winner == null) {
+        if (validatedWinner == null) {
             val hasUnconfirmedCandidate = frame.trackType != null || frame.trackSlot != null || frame.vehicles.isNotEmpty()
             return when {
                 prediction != null -> SessionFrameUpdate(
@@ -158,11 +169,11 @@ class RaceSessionTracker(
         if (track == null || slot == null || slot !in 1..3 || lineup.size != 3) {
             return SessionFrameUpdate(
                 status = FrameStatus.WAITING_FOR_MISSING_FIELDS,
-                statusMessage = buildMissingHint(track, slot, lineup, frame.winner),
+                statusMessage = buildMissingHint(track, slot, lineup, validatedWinner),
                 activeTrack = track,
                 activeSlot = slot,
                 activeLineup = lineup,
-                detectedWinner = frame.winner,
+                detectedWinner = validatedWinner,
                 prediction = prediction,
                 loggedRound = null,
                 updatedBrainState = null,
@@ -177,7 +188,7 @@ class RaceSessionTracker(
             track = track,
             slot = slot,
             lineup = lineup,
-            winner = frame.winner,
+            winner = validatedWinner,
             prediction = prediction,
             brainState = brainState,
             isAutoCapture = isAutoCapture,
@@ -291,10 +302,6 @@ class RaceSessionTracker(
     ): SessionFrameUpdate {
         val signature = "${track.name}-$slot-${lineup.joinToString(",") { it.name }}-${winner.name}"
 
-        // Strict duplicate protection:
-        // - For OCR scans (auto or manual), prevent re-logging the exact same race result while it stays on screen
-        //   (auto-capture stays blocked until round changes; manual OCR scan debounced for 45s).
-        // - For explicit Quick-Save buttons, debounce rapid accidental double-taps (< 2s).
         val isDuplicateOcr = if (isManualQuickSave) {
             signature == lastQuickSaveSignature && (nowMillis - lastQuickSaveAtMillis) < QUICK_SAVE_DEBOUNCE_MS
         } else {

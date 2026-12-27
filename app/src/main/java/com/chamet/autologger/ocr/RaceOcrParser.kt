@@ -98,7 +98,16 @@ class RaceOcrParser {
         val isCompound: Boolean = false
     )
 
-    fun parse(document: OcrDocument): ParsedOcrFrame {
+    private data class WinnerAnchor(
+        val lineInfo: IndexedLine,
+        val tier: Int, // 1 = explicit Winner/1st/Victory, 2 = Player outcome (YOU WIN / YOU LOSE / etc.)
+        val matchRange: IntRange
+    )
+
+    fun parse(
+        document: OcrDocument,
+        knownLineup: List<VehicleType> = emptyList()
+    ): ParsedOcrFrame {
         if (document.blocks.isEmpty()) {
             return ParsedOcrFrame(null, null, emptyList(), null, "", "RAW: <empty>")
         }
@@ -169,9 +178,7 @@ class RaceOcrParser {
 
         val rawText = indexedLines.joinToString("\n") { it.line.text }
 
-        // Pre-merge compound vehicles (e.g., "STOCK" + "CAR", "SPORTS" + "CAR", "SUPER" + "CAR",
-        // "MONSTER" + "TRUCK") across same-line elements AND wrapped lines inside the same block
-        // so "CAR" inside "STOCK CAR" is consumed once and never triggers a false "CAR" match.
+        // Pre-merge compound vehicles (e.g. "STOCK" + "CAR") while ignoring status/numeric noise
         val mergedVehicleHits = buildCompoundAwareVehicleHits(orderedElements, indexedLines)
 
         val trackMatch = detectTrack(orderedElements, indexedLines)
@@ -181,9 +188,24 @@ class RaceOcrParser {
             lines = indexedLines,
             frameWidth = document.frameWidth
         )
-        val (winner, winnerLineIndices) = detectWinner(mergedVehicleHits, indexedLines)
-        val vehicleHits = selectTopVehicles(mergedVehicleHits, winnerLineIndices)
 
+        // Identify all distinct vehicles visible in this frame so cold-start frames with
+        // 3 vehicles can also cross-validate the winner candidate.
+        val allDistinctVehiclesInFrame = sortAndDedupeVehicles(mergedVehicleHits).map { it.vehicle }
+        val activeLineupForValidation = when {
+            knownLineup.size == 3 -> knownLineup.toSet()
+            allDistinctVehiclesInFrame.size == 3 -> allDistinctVehiclesInFrame.toSet()
+            else -> emptySet()
+        }
+
+        val (winner, winnerLineIndices) = detectWinner(
+            vehicleHits = mergedVehicleHits,
+            lines = indexedLines,
+            allowedLineup = activeLineupForValidation,
+            frameWidth = document.frameWidth,
+            frameHeight = document.frameHeight
+        )
+        val vehicleHits = selectTopVehicles(mergedVehicleHits, winnerLineIndices)
         val vehicles = vehicleHits.map { it.vehicle }
 
         val debugSummary = buildString {
@@ -207,7 +229,12 @@ class RaceOcrParser {
         )
     }
 
-    fun parse(lines: List<OcrLine>, frameWidth: Int = 1080, frameHeight: Int = 1920): ParsedOcrFrame {
+    fun parse(
+        lines: List<OcrLine>,
+        frameWidth: Int = 1080,
+        frameHeight: Int = 1920,
+        knownLineup: List<VehicleType> = emptyList()
+    ): ParsedOcrFrame {
         if (lines.isEmpty()) {
             return ParsedOcrFrame(null, null, emptyList(), null, "", "RAW: <empty>")
         }
@@ -221,10 +248,18 @@ class RaceOcrParser {
                 lines = listOf(line)
             )
         }
-        return parse(OcrDocument(blocks = syntheticBlocks, frameWidth = frameWidth, frameHeight = frameHeight))
+        return parse(
+            document = OcrDocument(blocks = syntheticBlocks, frameWidth = frameWidth, frameHeight = frameHeight),
+            knownLineup = knownLineup
+        )
     }
 
-    fun parseRawText(rawText: String, frameWidth: Int = 1080, frameHeight: Int = 1920): ParsedOcrFrame {
+    fun parseRawText(
+        rawText: String,
+        frameWidth: Int = 1080,
+        frameHeight: Int = 1920,
+        knownLineup: List<VehicleType> = emptyList()
+    ): ParsedOcrFrame {
         val syntheticLines = rawText
             .lines()
             .mapIndexed { index, line ->
@@ -236,14 +271,14 @@ class RaceOcrParser {
                     bottom = index * 60 + 44
                 )
             }
-        return parse(syntheticLines, frameWidth = frameWidth, frameHeight = frameHeight)
+        return parse(
+            lines = syntheticLines,
+            frameWidth = frameWidth,
+            frameHeight = frameHeight,
+            knownLineup = knownLineup
+        )
     }
 
-    /**
-     * Builds compound-aware VehicleHit entries across all elements while ensuring that
-     * secondary qualifier tokens ("CAR", "TRUCK", "BIKE", "CYCLE") inside "STOCK CAR",
-     * "SPORTS CAR", "SUPER CAR", or "MONSTER TRUCK" are consumed and never double-matched as CAR.
-     */
     private fun buildCompoundAwareVehicleHits(
         elements: List<SpatialElement>,
         indexedLines: List<IndexedLine>
@@ -278,7 +313,7 @@ class RaceOcrParser {
 
                     if (isExplicitCompoundPair && compoundFuzzy != null) {
                         val mergedSpan = elements[idxA].copy(
-                            text = "${tokA} ${tokB}",
+                            text = "$tokA $tokB",
                             right = maxOf(elements[idxA].right, elements[idxB].right),
                             bottom = maxOf(elements[idxA].bottom, elements[idxB].bottom)
                         )
@@ -347,13 +382,14 @@ class RaceOcrParser {
             }
         }
 
-        // 3. Match remaining individual elements using longest-first FuzzyMatcher
+        // 3. Match remaining individual elements using sanitized/prioritized longest-first FuzzyMatcher
         elements.forEachIndexed { index, elem ->
             if (index in consumedElementIndices) return@forEachIndexed
 
-            // If element text itself contains multiple words (e.g. unsplit "STOCK CAR"),
-            // run priority span extraction first so "CAR" never leaks out.
-            val prioritizedSpans = FuzzyMatcher.extractPrioritizedVehicles(elem.text)
+            val cleanElemText = FuzzyMatcher.stripStatusBannersAndNumbers(elem.text)
+            if (cleanElemText.isEmpty()) return@forEachIndexed
+
+            val prioritizedSpans = FuzzyMatcher.extractPrioritizedVehicles(cleanElemText)
             if (prioritizedSpans.isNotEmpty()) {
                 prioritizedSpans.forEach { span ->
                     hits.add(
@@ -369,7 +405,7 @@ class RaceOcrParser {
                 return@forEachIndexed
             }
 
-            val fuzzy = FuzzyMatcher.matchVehicle(elem.text) ?: return@forEachIndexed
+            val fuzzy = FuzzyMatcher.matchVehicle(cleanElemText) ?: return@forEachIndexed
             hits.add(
                 VehicleHit(
                     vehicle = fuzzy.value,
@@ -390,7 +426,6 @@ class RaceOcrParser {
     ): TrackCandidate? {
         val candidates = mutableListOf<TrackCandidate>()
 
-        // 1. Inspect individual spatial elements (handles merged "HIGH-2", "0IRT3", "HlGH", etc.)
         for (elem in elements) {
             val rawUpper = elem.text.uppercase()
             val combinedMatch = COMBINED_TOKEN_DIGIT_REGEX.matchEntire(rawUpper)
@@ -426,7 +461,6 @@ class RaceOcrParser {
             }
         }
 
-        // 2. Fallback: look at full lines using strict word-boundary track priority
         if (candidates.isEmpty()) {
             lines.forEach { (lineIdx, _, line) ->
                 val spanMatch = FuzzyMatcher.extractPrioritizedTrack(line.text)
@@ -536,82 +570,186 @@ class RaceOcrParser {
         return null
     }
 
+    /**
+     * Decoupled, status-banner-resilient winner detection:
+     * 1. Collects Tier 1 anchors (WINNER / CHAMPION / VICTORY / 1ST / WINS / WON) and
+     *    Tier 2 anchors (YOU WIN / YOU LOSE / CONGRATULATIONS / DEFEAT / TRY AGAIN / CLAIM / REWARD).
+     * 2. Strips all win/loss banners and numeric diamond/coin text before matching vehicles.
+     * 3. Searches BOTH above and below and beside each anchor inside its 2D bounding zone.
+     * 4. Restricts winner candidates strictly to [allowedLineup] when the 3-car lineup is known.
+     */
     private fun detectWinner(
         vehicleHits: List<VehicleHit>,
-        lines: List<IndexedLine>
+        lines: List<IndexedLine>,
+        allowedLineup: Set<VehicleType>,
+        frameWidth: Int,
+        frameHeight: Int
     ): Pair<VehicleType?, Set<Int>> {
         val winnerLineIndices = mutableSetOf<Int>()
+        val anchors = mutableListOf<WinnerAnchor>()
 
-        // 1. Same-line winner keyword + prioritized/compound-merged vehicle
-        lines.forEach { (lineIdx, _, line) ->
-            val upper = line.text.uppercase()
-            val winMatch = WINNER_KEYWORD_REGEX.find(upper) ?: return@forEach
-            winnerLineIndices.add(lineIdx)
+        lines.forEach { info ->
+            val upper = info.line.text.uppercase()
+            // Ignore lines describing bet amounts ("MY BET", "TOTAL BET", "BET ON") or "WIN RATE"
+            if (BET_CONTEXT_REGEX.containsMatchIn(upper) || WIN_RATE_NOISE_REGEX.containsMatchIn(upper)) {
+                return@forEach
+            }
 
-            val keywordOffset = (winMatch.range.first + winMatch.range.last) / 2
-            val keywordCenterX = if (line.text.isNotEmpty()) {
-                line.left + ((line.right - line.left) * keywordOffset) / line.text.length.coerceAtLeast(1)
+            val tier1Match = TIER1_WINNER_REGEX.find(upper)
+            if (tier1Match != null) {
+                winnerLineIndices.add(info.lineIndex)
+                anchors.add(WinnerAnchor(info, tier = 1, matchRange = tier1Match.range))
+                return@forEach
+            }
+
+            val tier2Match = TIER2_OUTCOME_REGEX.find(upper)
+            if (tier2Match != null) {
+                winnerLineIndices.add(info.lineIndex)
+                anchors.add(WinnerAnchor(info, tier = 2, matchRange = tier2Match.range))
+            }
+        }
+
+        if (anchors.isEmpty()) {
+            return null to winnerLineIndices
+        }
+
+        val sortedAnchors = anchors.sortedWith(
+            compareBy<WinnerAnchor>({ it.tier }, { it.lineInfo.line.top })
+        )
+
+        // Filter vehicle hits strictly to active 3-car lineup when known
+        val candidateHits = if (allowedLineup.isNotEmpty()) {
+            vehicleHits.filter { it.vehicle in allowedLineup }
+        } else {
+            vehicleHits
+        }
+
+        // Pass A: Same-line extraction after stripping status banners and numbers (evaluated by tier)
+        for (anchor in sortedAnchors) {
+            val info = anchor.lineInfo
+            val keywordOffset = (anchor.matchRange.first + anchor.matchRange.last) / 2
+            val keywordCenterX = if (info.line.text.isNotEmpty()) {
+                info.line.left + ((info.line.right - info.line.left) * keywordOffset) /
+                    info.line.text.length.coerceAtLeast(1)
             } else {
-                line.centerX
+                info.line.centerX
             }
 
-            // Priority check 1: Strict prioritized spans on the raw line ("STOCK CAR WINS!", "WINNER: STOCK CAR")
-            val spanMatches = FuzzyMatcher.extractPrioritizedVehicles(line.text)
-            if (spanMatches.isNotEmpty()) {
-                val closestSpan = spanMatches.minByOrNull { abs((it.startIndex + it.endIndex) / 2 - keywordOffset) }
-                if (closestSpan != null) {
-                    return closestSpan.value to winnerLineIndices
-                }
+            val strippedResults = FuzzyMatcher.extractVehiclesFromWinnerZoneText(info.line.text)
+                .filter { allowedLineup.isEmpty() || it.value in allowedLineup }
+            if (strippedResults.isNotEmpty()) {
+                val bestStripped = strippedResults.sortedWith(
+                    compareBy<FuzzyMatchResult<VehicleType>>(
+                        { it.distance },
+                        { if (it.value == VehicleType.CAR) 1 else 0 }
+                    )
+                ).first()
+                return bestStripped.value to winnerLineIndices
             }
 
-            // Priority check 2: Compound-merged hits on this line (handles noisy tokens like "ST0CK CAR")
-            val hitsOnLine = vehicleHits.filter { it.element.lineIndex == lineIdx }
-            if (hitsOnLine.isNotEmpty()) {
-                val best = hitsOnLine.sortedWith(
+            val hitsOnLine = candidateHits
+                .filter { it.element.lineIndex == info.lineIndex }
+                .sortedWith(
                     compareBy<VehicleHit>(
                         { it.distance },
                         { if (it.vehicle == VehicleType.CAR) 1 else 0 },
                         { abs(it.element.centerX - keywordCenterX) }
                     )
-                ).first()
-                return best.vehicle to winnerLineIndices
+                )
+            if (hitsOnLine.isNotEmpty()) {
+                return hitsOnLine.first().vehicle to winnerLineIndices
             }
         }
 
-        // 2. Multi-line winner banner ("WINNER" above "STOCK CAR" / "ORV")
-        lines.forEach { (lineIdx, _, line) ->
-            val upper = line.text.uppercase()
-            if (!WINNER_KEYWORD_REGEX.containsMatchIn(upper)) return@forEach
-            winnerLineIndices.add(lineIdx)
+        // Pass B: Bidirectional 2D bounding-zone search (evaluates lines ABOVE, BELOW, and BESIDE
+        // each winner/outcome anchor, e.g., winning car on line 1 and "YOU WIN"/"YOU LOSE" below it).
+        val maxVerticalRadius = (frameHeight * 0.22f).toInt().coerceIn(200, 460)
+        val maxHorizontalRadius = (frameWidth * 0.48f).toInt().coerceIn(320, 560)
 
-            val maxVerticalGap = (line.height * 4.5).toInt().coerceAtLeast(220)
-            var bestHit: Triple<Int, Int, VehicleHit>? = null // (distance, spatialDist, hit)
+        for (anchor in sortedAnchors) {
+            val anchorLine = anchor.lineInfo.line
+            val anchorBlock = anchor.lineInfo.blockIndex
+            val verticalRadius = maxOf(anchorLine.height * 6, maxVerticalRadius)
 
-            for (hit in vehicleHits) {
-                if (hit.element.lineIndex == lineIdx) continue
-                val dy = hit.element.centerY - line.centerY
-                val dx = abs(hit.element.centerX - line.centerX)
-                if (dy in -45..maxVerticalGap && dx <= 380) {
-                    val spatialDist = abs(dy) + dx / 2
-                    val current = bestHit
-                    val isBetter = current == null ||
-                        hit.distance < current.first ||
-                        (hit.distance == current.first && hit.isCompound && !current.third.isCompound) ||
-                        (hit.distance == current.first && spatialDist < current.second)
-                    if (isBetter) {
-                        bestHit = Triple(hit.distance, spatialDist, hit)
-                    }
+            // Collect all spatial hits inside the 2D winner bounding zone (excluding bet-context lines)
+            val zoneHits = candidateHits.mapNotNull { hit ->
+                if (hit.element.lineIndex == anchor.lineInfo.lineIndex) return@mapNotNull null
+                val hitLineText = lines.firstOrNull { it.lineIndex == hit.element.lineIndex }?.line?.text?.uppercase()
+                if (hitLineText != null && BET_CONTEXT_REGEX.containsMatchIn(hitLineText)) {
+                    return@mapNotNull null
+                }
+
+                val dy = abs(hit.element.centerY - anchorLine.centerY)
+                val dx = abs(hit.element.centerX - anchorLine.centerX)
+                val sameBlock = hit.element.blockIndex == anchorBlock
+
+                if ((sameBlock && dy <= verticalRadius * 1.4) ||
+                    (dy <= verticalRadius && dx <= maxHorizontalRadius)
+                ) {
+                    val blockBonus = if (sameBlock) 0 else 1
+                    val spatialDist = dy + dx / 2
+                    ZoneMatchCandidate(hit, blockBonus, spatialDist)
+                } else {
+                    null
                 }
             }
 
-            if (bestHit != null) {
-                winnerLineIndices.add(bestHit.third.element.lineIndex)
-                return bestHit.third.vehicle to winnerLineIndices
+            if (zoneHits.isNotEmpty()) {
+                val best = zoneHits.sortedWith(
+                    compareBy<ZoneMatchCandidate>(
+                        { it.blockBonus },
+                        { it.hit.distance },
+                        { if (it.hit.isCompound) 0 else 1 },
+                        { it.spatialDist }
+                    )
+                ).first()
+                winnerLineIndices.add(best.hit.element.lineIndex)
+                return best.hit.vehicle to winnerLineIndices
+            }
+
+            // Fallback: re-evaluate sanitized text of all lines inside the 2D zone in case
+            // an element had attached banner noise like "SPORT+500" or "STOCK-WIN"
+            val sanitizedLineMatches = lines
+                .filter { candidateInfo ->
+                    if (candidateInfo.lineIndex == anchor.lineInfo.lineIndex) return@filter false
+                    val upper = candidateInfo.line.text.uppercase()
+                    if (BET_CONTEXT_REGEX.containsMatchIn(upper)) return@filter false
+                    val dy = abs(candidateInfo.line.centerY - anchorLine.centerY)
+                    val dx = abs(candidateInfo.line.centerX - anchorLine.centerX)
+                    dy <= verticalRadius && dx <= maxHorizontalRadius
+                }
+                .flatMap { candidateInfo ->
+                    val dy = abs(candidateInfo.line.centerY - anchorLine.centerY)
+                    val dx = abs(candidateInfo.line.centerX - anchorLine.centerX)
+                    val sameBlockBonus = if (candidateInfo.blockIndex == anchorBlock) 0 else 1
+                    FuzzyMatcher.extractVehiclesFromWinnerZoneText(candidateInfo.line.text)
+                        .filter { allowedLineup.isEmpty() || it.value in allowedLineup }
+                        .map { match ->
+                            Triple(sameBlockBonus, match.distance, (dy + dx / 2) to (candidateInfo.lineIndex to match.value))
+                        }
+                }
+
+            if (sanitizedLineMatches.isNotEmpty()) {
+                val best = sanitizedLineMatches.sortedWith(
+                    compareBy<Triple<Int, Int, Pair<Int, Pair<Int, VehicleType>>>>(
+                        { it.first },
+                        { it.second },
+                        { it.third.first }
+                    )
+                ).first()
+                winnerLineIndices.add(best.third.second.first)
+                return best.third.second.second to winnerLineIndices
             }
         }
 
         return null to winnerLineIndices
     }
+
+    private data class ZoneMatchCandidate(
+        val hit: VehicleHit,
+        val blockBonus: Int,
+        val spatialDist: Int
+    )
 
     private fun selectTopVehicles(
         allHits: List<VehicleHit>,
@@ -666,7 +804,18 @@ class RaceOcrParser {
         private val PURE_SLOT_TOKEN_REGEX =
             Regex("""^[#(\[]*([123])[)\].:]*$""")
 
-        private val WINNER_KEYWORD_REGEX =
-            Regex("""\b(WIN(?:NER|S|NING)?|WON|CHAMPION|VICTORY|1ST|NO\.?\s*1|FIRST)\b""")
+        // Tier 1: Explicit race winner / champion indicators
+        private val TIER1_WINNER_REGEX =
+            Regex("""\b(WINNER|CHAMPION|VICTORY|1ST(?:\s+PLACE)?|NO\.?\s*1|FIRST|WINS|WON)\b""")
+
+        // Tier 2: Player win/loss outcome banners that accompany or replace "WINNER" when actively playing
+        private val TIER2_OUTCOME_REGEX =
+            Regex("""\b(Y[O0]U\s+W[I1]N|Y[O0]U\s+L[O0][S5]E|C[O0]NGRATULAT[I1]ONS|C[O0]NGRATS|DEFEAT|TRY\s+AGA[I1]N|CLA[I1]M|REWARD[S5]?|L[O0][S5]E|L[O0][S5]T|W[I1]N)\b""")
+
+        private val BET_CONTEXT_REGEX =
+            Regex("""\b(MY\s+BET|YOUR\s+BET|TOTAL\s+BET|BET\s+ON|BET)\b""")
+
+        private val WIN_RATE_NOISE_REGEX =
+            Regex("""\bWIN\s*(?:RATE|%|PROB)\b""")
     }
 }

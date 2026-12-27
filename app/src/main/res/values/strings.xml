@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ChametAutoLogger</string>
+    <string name="notification_channel_name">Screen Capture Overlay</string>
+    <string name="notification_channel_desc">Keeps the floating race logger and screen capture active over games</string>
+
+    <string name="action_capture">Capture</string>
+    <string name="action_stop">Stop</string>
+    <string name="projection_permission_denied">Screen capture permission was cancelled</string>
+
+    <string name="tab_dashboard">Capture &amp; AI</string>
+    <string name="tab_history">History</string>
+
+    <string name="btn_start_overlay">Start Floating Overlay</string>
+    <string name="btn_stop_overlay">Stop Floating Overlay</string>
+    <string name="btn_grant_overlay">Grant Overlay Permission</string>
+    <string name="btn_capture_now">Capture Screen Now</string>
+    <string name="btn_copy_all">Copy All</string>
+    <string name="btn_clear_all">Clear All</string>
+
+    <string name="auto_capture_label">Auto-Capture Every 3 Seconds</string>
+    <string name="empty_history_title">No Race Rounds Logged Yet</string>
+    <string name="empty_history_subtitle">Start the floating overlay over your game and tap the bubble or enable Auto 3s capture to record finished races automatically.</string>
+</resources>

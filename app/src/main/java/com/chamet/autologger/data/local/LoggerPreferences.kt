@@ -1,0 +1,35 @@
+package com.chamet.autologger.data.local
+
+import android.content.Context
+import android.content.SharedPreferences
+
+class LoggerPreferences(context: Context) {
+
+    private val prefs: SharedPreferences =
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    var autoCaptureEnabled: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_CAPTURE, false)
+        set(value) = prefs.edit().putBoolean(KEY_AUTO_CAPTURE, value).apply()
+
+    var autoCaptureIntervalMs: Long
+        get() = prefs.getLong(KEY_INTERVAL_MS, DEFAULT_INTERVAL_MS)
+        set(value) = prefs.edit().putLong(KEY_INTERVAL_MS, value.coerceIn(1500L, 15000L)).apply()
+
+    var overlayX: Int
+        get() = prefs.getInt(KEY_OVERLAY_X, 24)
+        set(value) = prefs.edit().putInt(KEY_OVERLAY_X, value).apply()
+
+    var overlayY: Int
+        get() = prefs.getInt(KEY_OVERLAY_Y, 180)
+        set(value) = prefs.edit().putInt(KEY_OVERLAY_Y, value).apply()
+
+    companion object {
+        private const val PREFS_NAME = "chamet_logger_prefs"
+        private const val KEY_AUTO_CAPTURE = "auto_capture_enabled"
+        private const val KEY_INTERVAL_MS = "auto_capture_interval_ms"
+        private const val KEY_OVERLAY_X = "overlay_x"
+        private const val KEY_OVERLAY_Y = "overlay_y"
+        const val DEFAULT_INTERVAL_MS = 3000L
+    }
+}

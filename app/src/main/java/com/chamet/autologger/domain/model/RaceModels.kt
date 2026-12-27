@@ -1,5 +1,7 @@
 package com.chamet.autologger.domain.model
 
+import java.util.Locale
+
 enum class TrackType(
     val displayName: String,
     val description: String
@@ -46,7 +48,7 @@ data class AiBrainState(
         "EXACT ${fmt(exactWeight)} | SLOT ${fmt(slotWeight)} | TRACK ${fmt(trackWeight)} | " +
             "H2H ${fmt(h2hWeight)} | FORM ${fmt(formWeight)} | POS ${fmt(posWeight)}"
 
-    private fun fmt(v: Double): String = String.format(java.util.Locale.US, "%.1f%%", v)
+    private fun fmt(v: Double): String = String.format(Locale.US, "%.1f%%", v)
 }
 
 data class RaceRound(
@@ -60,7 +62,9 @@ data class RaceRound(
     val vehicle3: VehicleType,
     val winner: VehicleType,
     val predictedWinner: VehicleType? = null,
-    val predictedWinPercent: Double? = null
+    val predictedWinPercent: Double? = null,
+    val predictionDetails: String = "",
+    val hitMissStatus: String = "N/A"
 ) {
     val lineup: List<VehicleType>
         get() = listOf(vehicle1, vehicle2, vehicle3)
@@ -69,8 +73,25 @@ data class RaceRound(
         get() = "${trackType.name}-$trackSlot"
 
     fun toCopyableText(rowNumber: Int? = null): String {
-        val prefix = if (rowNumber != null) "#$rowNumber | " else ""
-        return "${prefix}$formattedTimestamp | ${trackType.name} Slot $trackSlot | " +
-            "${vehicle1.name}, ${vehicle2.name}, ${vehicle3.name} | WINNER: ${winner.name}"
+        val roundLabel = if (rowNumber != null) "Round #$rowNumber" else "Round #$id"
+        return buildString {
+            append("$roundLabel | $formattedTimestamp | Track: ${trackType.name} Slot $trackSlot | Status: $hitMissStatus\n")
+            append("  Lineup: 1.${vehicle1.name}, 2.${vehicle2.name}, 3.${vehicle3.name} | Actual Winner: ${winner.name}\n")
+            if (predictedWinner != null && predictedWinPercent != null) {
+                append(
+                    String.format(
+                        Locale.US,
+                        "  AI Pick: %s (%.1f%%)",
+                        predictedWinner.name,
+                        predictedWinPercent
+                    )
+                )
+                if (predictionDetails.isNotBlank()) {
+                    append(" | Probabilities: $predictionDetails")
+                }
+            } else if (predictionDetails.isNotBlank()) {
+                append("  Probabilities: $predictionDetails")
+            }
+        }.trimEnd()
     }
 }

@@ -263,13 +263,14 @@
     </LinearLayout>
 
     <com.google.android.material.switchmaterial.SwitchMaterial
-        android:id="@+id/switchPlainTextMode"
+        android:id="@+id/switchCardViewMode"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="2dp"
-        android:text="Show Combined Copyable Plain Text Block"
+        android:checked="false"
+        android:text="Switch to Interactive Card View (Default: Monospace Text Log)"
         android:textColor="@color/text_secondary"
-        android:textSize="13sp" />
+        android:textSize="12sp" />
 
     <!-- Empty State -->
     <LinearLayout
@@ -300,15 +301,7 @@
             android:textSize="13sp" />
     </LinearLayout>
 
-    <!-- Structured Copyable Cards List -->
-    <androidx.recyclerview.widget.RecyclerView
-        android:id="@+id/recyclerHistory"
-        android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_marginTop="6dp"
-        android:layout_weight="1" />
-
-    <!-- Combined Plain Text View -->
+    <!-- Dedicated Read-Only Monospace Text Log (Default Visible) -->
     <ScrollView
         android:id="@+id/scrollPlainText"
         android:layout_width="match_parent"
@@ -316,8 +309,7 @@
         android:layout_marginTop="6dp"
         android:layout_weight="1"
         android:background="@color/bg_surface"
-        android:padding="12dp"
-        android:visibility="gone">
+        android:padding="12dp">
 
         <TextView
             android:id="@+id/txtPlainTextAll"
@@ -329,5 +321,14 @@
             android:textIsSelectable="true"
             android:textSize="11sp" />
     </ScrollView>
+
+    <!-- Optional Structured Copyable Cards List -->
+    <androidx.recyclerview.widget.RecyclerView
+        android:id="@+id/recyclerHistory"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_marginTop="6dp"
+        android:layout_weight="1"
+        android:visibility="gone" />
 
 </LinearLayout>

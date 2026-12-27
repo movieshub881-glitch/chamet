@@ -33,7 +33,7 @@ class ScreenCaptureController {
     private val pendingCapture = AtomicReference<CompletableDeferred<Bitmap?>?>(null)
 
     val isActive: Boolean
-        get() = mediaProjection != null && virtualDisplay != null
+        get() = mediaProjection != null && virtualDisplay != null && imageReader != null
 
     @SuppressLint("WrongConstant")
     fun start(
@@ -61,22 +61,28 @@ class ScreenCaptureController {
             }
         }
         projectionCallback = callback
-        // Required on Android 14 (API 34) before creating VirtualDisplay
-        projection.registerCallback(callback, handler)
 
-        val reader = createImageReader(screenWidth, screenHeight, handler)
-        imageReader = reader
+        try {
+            // Required on Android 14 (API 34) before creating VirtualDisplay
+            projection.registerCallback(callback, handler)
 
-        virtualDisplay = projection.createVirtualDisplay(
-            "ChametAutoLoggerCapture",
-            screenWidth,
-            screenHeight,
-            screenDensityDpi,
-            DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-            reader.surface,
-            null,
-            handler
-        )
+            val reader = createImageReader(screenWidth, screenHeight, handler)
+            imageReader = reader
+
+            virtualDisplay = projection.createVirtualDisplay(
+                "ChametAutoLoggerCapture",
+                screenWidth,
+                screenHeight,
+                screenDensityDpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                reader.surface,
+                null,
+                handler
+            )
+        } catch (t: Throwable) {
+            stop()
+            throw t
+        }
     }
 
     fun updateDisplayMetrics(width: Int, height: Int, densityDpi: Int) {
@@ -91,13 +97,16 @@ class ScreenCaptureController {
 
         val handler = captureHandler ?: return
         handler.post {
-            val oldReader = imageReader
-            val newReader = createImageReader(safeW, safeH, handler)
-            imageReader = newReader
-            virtualDisplay?.resize(safeW, safeH, safeDpi)
-            virtualDisplay?.setSurface(newReader.surface)
-            oldReader?.setOnImageAvailableListener(null, null)
-            oldReader?.close()
+            try {
+                val oldReader = imageReader
+                val newReader = createImageReader(safeW, safeH, handler)
+                imageReader = newReader
+                virtualDisplay?.resize(safeW, safeH, safeDpi)
+                virtualDisplay?.setSurface(newReader.surface)
+                oldReader?.setOnImageAvailableListener(null, null)
+                oldReader?.close()
+            } catch (_: Throwable) {
+            }
         }
     }
 
@@ -112,11 +121,15 @@ class ScreenCaptureController {
         val previous = pendingCapture.getAndSet(deferred)
         previous?.cancel()
 
-        // Re-bind surface to prompt SurfaceFlinger to queue a fresh composite frame even on static screens
         captureHandler?.post {
-            val currentReader = imageReader
-            if (currentReader != null) {
-                virtualDisplay?.setSurface(currentReader.surface)
+            try {
+                val currentReader = imageReader
+                if (currentReader != null) {
+                    virtualDisplay?.setSurface(currentReader.surface)
+                }
+            } catch (_: Throwable) {
+                pendingCapture.compareAndSet(deferred, null)
+                if (deferred.isActive) deferred.complete(null)
             }
         }
 
@@ -145,11 +158,17 @@ class ScreenCaptureController {
                     } catch (_: Throwable) {
                         null
                     } finally {
-                        image.close()
+                        try {
+                            image.close()
+                        } catch (_: Throwable) {
+                        }
                     }
                     pending.complete(bitmap)
                 } else {
-                    image.close()
+                    try {
+                        image.close()
+                    } catch (_: Throwable) {
+                    }
                 }
             }, handler)
         }
@@ -157,32 +176,43 @@ class ScreenCaptureController {
 
     private fun imageToBitmap(image: Image, targetWidth: Int, targetHeight: Int): Bitmap? {
         val plane = image.planes.firstOrNull() ?: return null
-        val buffer = plane.buffer
+        val buffer = plane.buffer ?: return null
         val pixelStride = plane.pixelStride
         val rowStride = plane.rowStride
-        val rowPadding = (rowStride - pixelStride * targetWidth).coerceAtLeast(0)
+        if (pixelStride <= 0 || targetWidth <= 0 || targetHeight <= 0) return null
 
+        val rowPadding = (rowStride - pixelStride * targetWidth).coerceAtLeast(0)
         val paddedWidth = targetWidth + rowPadding / pixelStride
         val rawBitmap = Bitmap.createBitmap(paddedWidth, targetHeight, Bitmap.Config.ARGB_8888)
-        rawBitmap.copyPixelsFromBuffer(buffer)
-
-        return if (paddedWidth == targetWidth) {
-            rawBitmap
-        } else {
-            val cropped = Bitmap.createBitmap(rawBitmap, 0, 0, targetWidth, targetHeight)
-            rawBitmap.recycle()
-            cropped
+        return try {
+            rawBitmap.copyPixelsFromBuffer(buffer)
+            if (paddedWidth == targetWidth) {
+                rawBitmap
+            } else {
+                val cropped = Bitmap.createBitmap(rawBitmap, 0, 0, targetWidth, targetHeight)
+                rawBitmap.recycle()
+                cropped
+            }
+        } catch (t: Throwable) {
+            if (!rawBitmap.isRecycled) rawBitmap.recycle()
+            throw t
         }
     }
 
     fun stop() {
         pendingCapture.getAndSet(null)?.cancel()
 
-        virtualDisplay?.release()
+        try {
+            virtualDisplay?.release()
+        } catch (_: Throwable) {
+        }
         virtualDisplay = null
 
-        imageReader?.setOnImageAvailableListener(null, null)
-        imageReader?.close()
+        try {
+            imageReader?.setOnImageAvailableListener(null, null)
+            imageReader?.close()
+        } catch (_: Throwable) {
+        }
         imageReader = null
 
         projectionCallback?.let { cb ->
@@ -199,7 +229,10 @@ class ScreenCaptureController {
         }
         mediaProjection = null
 
-        handlerThread?.quitSafely()
+        try {
+            handlerThread?.quitSafely()
+        } catch (_: Throwable) {
+        }
         handlerThread = null
         captureHandler = null
     }

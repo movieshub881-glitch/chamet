@@ -7,6 +7,7 @@ import androidx.recyclerview.widget.ListAdapter
 import androidx.recyclerview.widget.RecyclerView
 import com.chamet.autologger.databinding.ItemRaceRoundBinding
 import com.chamet.autologger.domain.model.RaceRound
+import java.util.Locale
 
 class HistoryAdapter(
     private val onCopyRow: (RaceRound) -> Unit
@@ -22,21 +23,28 @@ class HistoryAdapter(
     }
 
     override fun onBindViewHolder(holder: ViewHolder, position: Int) {
-        holder.bind(getItem(position), position + 1)
+        val roundNumber = itemCount - position
+        holder.bind(getItem(position), roundNumber)
     }
 
     inner class ViewHolder(
         private val binding: ItemRaceRoundBinding
     ) : RecyclerView.ViewHolder(binding.root) {
 
-        fun bind(round: RaceRound, displayNumber: Int) {
-            binding.txtItemTrackSlot.text = "#$displayNumber • ${round.trackType.name} Slot ${round.trackSlot}"
-            binding.txtItemWinner.text = "WIN: ${round.winner.name}"
-            binding.txtItemCopyableLine.text = round.toCopyableText()
+        fun bind(round: RaceRound, roundNumber: Int) {
+            binding.txtItemTrackSlot.text =
+                "Round #$roundNumber • ${round.trackType.name} Slot ${round.trackSlot}"
+            binding.txtItemWinner.text = "WIN: ${round.winner.name} (${round.hitMissStatus})"
+            binding.txtItemCopyableLine.text = round.toCopyableText(rowNumber = roundNumber)
 
             val aiText = if (round.predictedWinner != null && round.predictedWinPercent != null) {
-                val hit = if (round.predictedWinner == round.winner) "HIT" else "MISS"
-                "AI Pick: ${round.predictedWinner.name} (${String.format("%.1f%%", round.predictedWinPercent)}) • $hit"
+                String.format(
+                    Locale.US,
+                    "AI Pick: %s (%.1f%%) • %s",
+                    round.predictedWinner.name,
+                    round.predictedWinPercent,
+                    round.hitMissStatus
+                )
             } else {
                 "Logged via OCR"
             }

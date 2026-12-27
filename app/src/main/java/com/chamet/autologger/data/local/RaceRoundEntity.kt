@@ -27,7 +27,9 @@ data class RaceRoundEntity(
     val vehicle3: VehicleType,
     val winner: VehicleType,
     val predictedWinner: VehicleType? = null,
-    val predictedWinPercent: Double? = null
+    val predictedWinPercent: Double? = null,
+    val predictionDetails: String = "",
+    val hitMissStatus: String = "N/A"
 ) {
     fun toDomain(): RaceRound = RaceRound(
         id = id,
@@ -40,7 +42,9 @@ data class RaceRoundEntity(
         vehicle3 = vehicle3,
         winner = winner,
         predictedWinner = predictedWinner,
-        predictedWinPercent = predictedWinPercent
+        predictedWinPercent = predictedWinPercent,
+        predictionDetails = predictionDetails,
+        hitMissStatus = hitMissStatus
     )
 
     companion object {
@@ -55,7 +59,9 @@ data class RaceRoundEntity(
             vehicle3 = round.vehicle3,
             winner = round.winner,
             predictedWinner = round.predictedWinner,
-            predictedWinPercent = round.predictedWinPercent
+            predictedWinPercent = round.predictedWinPercent,
+            predictionDetails = round.predictionDetails,
+            hitMissStatus = round.hitMissStatus
         )
     }
 }

@@ -7,6 +7,7 @@ import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.Toast
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
@@ -50,33 +51,37 @@ class HistoryFragment : Fragment() {
 
         adapter = HistoryAdapter { round ->
             copyTextToClipboard("Race Round", round.toCopyableText())
-            Snackbar.make(binding.root, "Copied round record", Snackbar.LENGTH_SHORT).show()
+            Toast.makeText(requireContext(), "Copied round record", Toast.LENGTH_SHORT).show()
         }
 
         binding.recyclerHistory.layoutManager = LinearLayoutManager(requireContext())
         binding.recyclerHistory.adapter = adapter
 
-        binding.switchPlainTextMode.setOnCheckedChangeListener { _, _ ->
+        binding.switchCardViewMode.setOnCheckedChangeListener { _, _ ->
             renderDisplayMode()
         }
 
         binding.btnCopyAll.setOnClickListener {
             if (currentRounds.isEmpty()) {
-                Snackbar.make(binding.root, "No records to copy", Snackbar.LENGTH_SHORT).show()
+                Toast.makeText(requireContext(), "No records to copy", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
             val formatted = buildExportText(currentRounds, currentBrain)
             copyTextToClipboard("ChametAutoLogger History", formatted)
-            Snackbar.make(
-                binding.root,
-                "Copied ${currentRounds.size} record(s) + AI Brain summary",
-                Snackbar.LENGTH_SHORT
+            Toast.makeText(
+                requireContext(),
+                "Copied ${currentRounds.size} round(s) as text",
+                Toast.LENGTH_SHORT
             ).show()
         }
 
         binding.btnClearAll.setOnClickListener {
             if (currentRounds.isEmpty() && currentBrain.evaluatedCount == 0) {
-                Snackbar.make(binding.root, "History and AI Brain are already at defaults", Snackbar.LENGTH_SHORT).show()
+                Snackbar.make(
+                    binding.root,
+                    "History and AI Brain are already at defaults",
+                    Snackbar.LENGTH_SHORT
+                ).show()
                 return@setOnClickListener
             }
             MaterialAlertDialogBuilder(requireContext())
@@ -91,10 +96,10 @@ class HistoryFragment : Fragment() {
                             app.repository.resetAiBrainAndData()
                         }
                         app.sessionTracker.reset()
-                        Snackbar.make(
-                            binding.root,
+                        Toast.makeText(
+                            requireContext(),
                             "AI Brain weights and race data reset",
-                            Snackbar.LENGTH_SHORT
+                            Toast.LENGTH_SHORT
                         ).show()
                     }
                 }
@@ -164,15 +169,19 @@ class HistoryFragment : Fragment() {
             binding.scrollPlainText.visibility = View.GONE
         } else {
             binding.emptyHistoryContainer.visibility = View.GONE
-            val plainMode = binding.switchPlainTextMode.isChecked
-            binding.recyclerHistory.visibility = if (plainMode) View.GONE else View.VISIBLE
-            binding.scrollPlainText.visibility = if (plainMode) View.VISIBLE else View.GONE
+            val cardMode = binding.switchCardViewMode.isChecked
+            binding.recyclerHistory.visibility = if (cardMode) View.VISIBLE else View.GONE
+            binding.scrollPlainText.visibility = if (cardMode) View.GONE else View.VISIBLE
         }
     }
 
     private fun copyTextToClipboard(label: String, text: String) {
-        val clipboard = requireContext().getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
+        try {
+            val clipboard =
+                requireContext().getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
+        } catch (_: Throwable) {
+        }
     }
 
     companion object {
@@ -182,7 +191,7 @@ class HistoryFragment : Fragment() {
                 append(
                     String.format(
                         Locale.US,
-                        "Total Records: %d | AI Accuracy: %.1f%% (%d/%d) | Streak: %d\n",
+                        "Total Rounds: %d | AI Accuracy: %.1f%% (%d/%d) | Streak: %d\n",
                         rounds.size,
                         brain.accuracyPercent,
                         brain.correctCount,
@@ -192,9 +201,12 @@ class HistoryFragment : Fragment() {
                 )
                 append("Learned Weights: ${brain.toWeightsSummary()}\n")
                 append("------------------------------------------------------------\n")
+                val total = rounds.size
                 rounds.forEachIndexed { index, round ->
-                    append(round.toCopyableText(rowNumber = index + 1))
-                    append("\n")
+                    // Rounds are sorted newest-first; label chronological round numbers (#total .. #1)
+                    val roundNum = total - index
+                    append(round.toCopyableText(rowNumber = roundNum))
+                    append("\n\n")
                 }
             }.trimEnd()
         }

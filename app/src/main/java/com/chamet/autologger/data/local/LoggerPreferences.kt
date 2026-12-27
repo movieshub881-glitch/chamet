@@ -32,6 +32,14 @@ class LoggerPreferences(context: Context) {
         get() = prefs.getInt(KEY_OVERLAY_Y, 180)
         set(value) = prefs.edit().putInt(KEY_OVERLAY_Y, value).apply()
 
+    var overlayWidthPx: Int
+        get() = prefs.getInt(KEY_OVERLAY_WIDTH_PX, UNSET_DIMEN)
+        set(value) = prefs.edit().putInt(KEY_OVERLAY_WIDTH_PX, value).apply()
+
+    var overlayHeightPx: Int
+        get() = prefs.getInt(KEY_OVERLAY_HEIGHT_PX, UNSET_DIMEN)
+        set(value) = prefs.edit().putInt(KEY_OVERLAY_HEIGHT_PX, value).apply()
+
     companion object {
         private const val PREFS_NAME = "chamet_logger_prefs"
         private const val KEY_AUTO_CAPTURE = "auto_capture_enabled"
@@ -40,6 +48,9 @@ class LoggerPreferences(context: Context) {
         private const val KEY_CONTRAST_ENHANCEMENT = "contrast_enhancement_enabled"
         private const val KEY_OVERLAY_X = "overlay_x"
         private const val KEY_OVERLAY_Y = "overlay_y"
+        private const val KEY_OVERLAY_WIDTH_PX = "overlay_width_px"
+        private const val KEY_OVERLAY_HEIGHT_PX = "overlay_height_px"
         const val DEFAULT_INTERVAL_MS = 3000L
+        const val UNSET_DIMEN = -1
     }
 }

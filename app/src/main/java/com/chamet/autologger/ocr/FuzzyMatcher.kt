@@ -13,13 +13,21 @@ data class FuzzyMatchResult<T>(
     val matchedToken: String
 )
 
+data class PrioritizedSpanMatch<T>(
+    val value: T,
+    val startIndex: Int,
+    val endIndex: Int,
+    val matchedText: String
+)
+
 object FuzzyMatcher {
 
     private val TRACK_STOP_WORDS = setOf(
         "SPOT", "SHOT", "PLOT", "SLOT", "STOP", "TOP", "HOT", "LOT", "NOT", "GOT",
         "LESS", "MESS", "BEST", "TEST", "REST", "WEST", "NEST", "FAST", "LAST",
         "LIGHT", "NIGHT", "RIGHT", "SIGHT", "FIGHT", "EIGHT", "HIGHLIGHT",
-        "FIRST", "SHIRT", "SKIRT", "PART", "PORT", "SORT", "EXIT", "NEXT", "TEXT"
+        "FIRST", "SHIRT", "SKIRT", "PART", "PORT", "SORT", "EXIT", "NEXT", "TEXT",
+        "EXPORT", "EXPERT", "EXPRESSO"
     )
 
     private val VEHICLE_STOP_WORDS = setOf(
@@ -27,44 +35,97 @@ object FuzzyMatcher {
         "BAR", "WAR", "EAR", "JAR", "TAR", "MAR", "SUB", "SUN", "SUM", "OUT",
         "OUR", "OWN", "ONE", "TOP", "TIP", "TAP", "STOP", "SHOP", "SHOW",
         "PLAY", "CHAT", "GIFT", "COIN", "GOLD", "LIVE", "ROOM", "HOST", "USER",
-        "VOTE", "BET", "WIN", "LOSE", "GAME", "RACE", "TRACK", "ROUND", "TIME"
+        "VOTE", "BET", "WIN", "LOSE", "GAME", "RACE", "TRACK", "ROUND", "TIME",
+        "TRUCK", "RACING", "FAST"
     )
 
-    private val TRACK_ALIASES: Map<String, TrackType> = mapOf(
+    // Ordered longest / most-specific first
+    private val TRACK_ORDERED_CANDIDATES: List<Pair<String, TrackType>> = listOf(
+        "BUMPY" to TrackType.BUMPY,
         "HIGH" to TrackType.HIGH,
-        "HIGHWAY" to TrackType.HIGH,
-        "HIWAY" to TrackType.HIGH,
-        "EXP" to TrackType.EXP,
-        "EXPRESS" to TrackType.EXP,
-        "EXPRESSWAY" to TrackType.EXP,
         "DIRT" to TrackType.DIRT,
         "DESS" to TrackType.DESS,
-        "DESERT" to TrackType.DESS,
-        "DESSERT" to TrackType.DESS,
-        "BUMPY" to TrackType.BUMPY,
-        "POT" to TrackType.POT,
-        "POTHOLE" to TrackType.POT,
-        "POTHOLES" to TrackType.POT
+        "EXP" to TrackType.EXP,
+        "POT" to TrackType.POT
     )
 
-    private val VEHICLE_ALIASES: Map<String, VehicleType> = mapOf(
-        "MOTOR" to VehicleType.MOTOR,
-        "MOTORBIKE" to VehicleType.MOTOR,
-        "MOTORCYCLE" to VehicleType.MOTOR,
-        "CAR" to VehicleType.CAR,
-        "SPORT" to VehicleType.SPORT,
-        "SPORTS" to VehicleType.SPORT,
+    // Ordered strictly longest / most-specific first; generic "CAR" is LAST
+    private val VEHICLE_ORDERED_CANDIDATES: List<Pair<String, VehicleType>> = listOf(
+        "MONSTERTRUCK" to VehicleType.MONSTER,
         "SPORTSCAR" to VehicleType.SPORT,
         "SPORTCAR" to VehicleType.SPORT,
+        "STOCKCAR" to VehicleType.STOCK,
+        "SUPERCAR" to VehicleType.SUPER,
+        "MOTORCYCLE" to VehicleType.MOTOR,
+        "MOTORBIKE" to VehicleType.MOTOR,
+        "MONSTER" to VehicleType.MONSTER,
+        "STOCK" to VehicleType.STOCK,
+        "SPORT" to VehicleType.SPORT,
+        "SUPER" to VehicleType.SUPER,
+        "MOTOR" to VehicleType.MOTOR,
         "ATV" to VehicleType.ATV,
         "ORV" to VehicleType.ORV,
         "SUV" to VehicleType.SUV,
-        "STOCK" to VehicleType.STOCK,
-        "STOCKCAR" to VehicleType.STOCK,
-        "MONSTER" to VehicleType.MONSTER,
+        "CAR" to VehicleType.CAR
+    )
+
+    private val TRACK_ALIASES: Map<String, TrackType> = linkedMapOf(
+        "HIGHWAY" to TrackType.HIGH,
+        "HIWAY" to TrackType.HIGH,
+        "HIGH" to TrackType.HIGH,
+        "EXPRESSWAY" to TrackType.EXP,
+        "EXPRESS" to TrackType.EXP,
+        "EXP" to TrackType.EXP,
+        "DESSERT" to TrackType.DESS,
+        "DESERT" to TrackType.DESS,
+        "DESS" to TrackType.DESS,
+        "BUMPY" to TrackType.BUMPY,
+        "DIRT" to TrackType.DIRT,
+        "POTHOLES" to TrackType.POT,
+        "POTHOLE" to TrackType.POT,
+        "POT" to TrackType.POT
+    )
+
+    private val VEHICLE_ALIASES: Map<String, VehicleType> = linkedMapOf(
         "MONSTERTRUCK" to VehicleType.MONSTER,
+        "MONSTER" to VehicleType.MONSTER,
+        "SUPERCAR" to VehicleType.SUPER,
         "SUPER" to VehicleType.SUPER,
-        "SUPERCAR" to VehicleType.SUPER
+        "SPORTSCAR" to VehicleType.SPORT,
+        "SPORTCAR" to VehicleType.SPORT,
+        "SPORTS" to VehicleType.SPORT,
+        "SPORT" to VehicleType.SPORT,
+        "STOCKCAR" to VehicleType.STOCK,
+        "STOCK" to VehicleType.STOCK,
+        "MOTORCYCLE" to VehicleType.MOTOR,
+        "MOTORBIKE" to VehicleType.MOTOR,
+        "MOTOR" to VehicleType.MOTOR,
+        "ATV" to VehicleType.ATV,
+        "ORV" to VehicleType.ORV,
+        "SUV" to VehicleType.SUV,
+        "CAR" to VehicleType.CAR
+    )
+
+    // Strict word-boundary regexes evaluated in priority order (compounds first, generic CAR last)
+    private val PRIORITY_VEHICLE_REGEXES: List<Pair<Regex, VehicleType>> = listOf(
+        Regex("""\bMONSTER(?:\s+TRUCK)?\b""") to VehicleType.MONSTER,
+        Regex("""\bSUPER(?:\s+CAR)?\b""") to VehicleType.SUPER,
+        Regex("""\bSPORTS?(?:\s+CAR)?\b""") to VehicleType.SPORT,
+        Regex("""\bSTOCK(?:\s+CAR)?\b""") to VehicleType.STOCK,
+        Regex("""\bMOTOR(?:CYCLE|BIKE)?\b""") to VehicleType.MOTOR,
+        Regex("""\bATV\b""") to VehicleType.ATV,
+        Regex("""\bORV\b""") to VehicleType.ORV,
+        Regex("""\bSUV\b""") to VehicleType.SUV,
+        Regex("""\bCAR\b""") to VehicleType.CAR
+    )
+
+    private val PRIORITY_TRACK_REGEXES: List<Pair<Regex, TrackType>> = listOf(
+        Regex("""\b(?:HIGHWAY|HIWAY|HIGH)\b""") to TrackType.HIGH,
+        Regex("""\b(?:EXPRESSWAY|EXPRESS|EXP)\b""") to TrackType.EXP,
+        Regex("""\b(?:DESSERT|DESERT|DESS)\b""") to TrackType.DESS,
+        Regex("""\bBUMPY\b""") to TrackType.BUMPY,
+        Regex("""\bDIRT\b""") to TrackType.DIRT,
+        Regex("""\b(?:POTHOLES?|POT)\b""") to TrackType.POT
     )
 
     private val OCR_CONFUSION_PAIRS: Set<Pair<Char, Char>> = setOf(
@@ -90,11 +151,60 @@ object FuzzyMatcher {
         'M' to 'N', 'N' to 'M'
     )
 
+    /**
+     * Scans a line in strict longest-first priority order using word boundaries and masks
+     * matched spans so "STOCK CAR" / "SPORTS CAR" / "SUPER CAR" NEVER falsely match "CAR".
+     */
+    fun extractPrioritizedVehicles(rawText: String): List<PrioritizedSpanMatch<VehicleType>> {
+        if (rawText.isBlank()) return emptyList()
+        val normalizedLine = normalizeLinePreservingSpaces(rawText)
+        val buffer = StringBuilder(normalizedLine)
+        val matches = mutableListOf<PrioritizedSpanMatch<VehicleType>>()
+
+        for ((regex, vehicleType) in PRIORITY_VEHICLE_REGEXES) {
+            regex.findAll(buffer.toString()).forEach { match ->
+                matches.add(
+                    PrioritizedSpanMatch(
+                        value = vehicleType,
+                        startIndex = match.range.first,
+                        endIndex = match.range.last + 1,
+                        matchedText = match.value
+                    )
+                )
+                // Mask matched characters with spaces so shorter regexes (like \bCAR\b) never re-match them
+                for (idx in match.range) {
+                    buffer.setCharAt(idx, ' ')
+                }
+            }
+        }
+
+        return matches.sortedBy { it.startIndex }
+    }
+
+    /**
+     * Scans a line in strict word-boundary priority order for TrackType.
+     */
+    fun extractPrioritizedTrack(rawText: String): PrioritizedSpanMatch<TrackType>? {
+        if (rawText.isBlank()) return null
+        val normalizedLine = normalizeLinePreservingSpaces(rawText, targetIsTrack = true)
+        for ((regex, trackType) in PRIORITY_TRACK_REGEXES) {
+            val m = regex.find(normalizedLine)
+            if (m != null) {
+                return PrioritizedSpanMatch(
+                    value = trackType,
+                    startIndex = m.range.first,
+                    endIndex = m.range.last + 1,
+                    matchedText = m.value
+                )
+            }
+        }
+        return null
+    }
+
     fun matchTrack(rawToken: String): FuzzyMatchResult<TrackType>? {
         val cleaned = sanitizeAlphaNumeric(rawToken)
         if (cleaned.length < 3 || cleaned in TRACK_STOP_WORDS) return null
 
-        // 1. Direct alias / exact match after OCR lookalike normalization
         val normalized = normalizeLookalikes(cleaned, targetIsTrack = true)
         TRACK_ALIASES[cleaned]?.let {
             return FuzzyMatchResult(it, 0, 1.0, rawToken)
@@ -103,11 +213,10 @@ object FuzzyMatcher {
             return FuzzyMatchResult(it, 0, 0.98, rawToken)
         }
 
-        // 2. Fuzzy Levenshtein against canonical TrackType names (length-guarded)
         return findBestFuzzyMatch(
             cleaned = cleaned,
             normalized = normalized,
-            candidates = TrackType.entries.map { it.name to it },
+            candidates = TRACK_ORDERED_CANDIDATES,
             stopWords = TRACK_STOP_WORDS
         )
     }
@@ -117,6 +226,7 @@ object FuzzyMatcher {
         if (cleaned.length < 3 || cleaned in VEHICLE_STOP_WORDS) return null
 
         val normalized = normalizeLookalikes(cleaned, targetIsTrack = false)
+        // Check exact aliases longest-first (STOCKCAR before CAR)
         VEHICLE_ALIASES[cleaned]?.let {
             return FuzzyMatchResult(it, 0, 1.0, rawToken)
         }
@@ -124,10 +234,23 @@ object FuzzyMatcher {
             return FuzzyMatchResult(it, 0, 0.98, rawToken)
         }
 
+        // Guard: never let a compound word containing STOCK/SPORT/SUPER/MONSTER/MOTOR match "CAR"
+        val containsSpecificRoot = normalized.contains("STOCK") ||
+            normalized.contains("SPORT") ||
+            normalized.contains("SUPER") ||
+            normalized.contains("MONSTER") ||
+            normalized.contains("MOTOR")
+
+        val filteredCandidates = if (containsSpecificRoot) {
+            VEHICLE_ORDERED_CANDIDATES.filter { it.second != VehicleType.CAR }
+        } else {
+            VEHICLE_ORDERED_CANDIDATES
+        }
+
         return findBestFuzzyMatch(
             cleaned = cleaned,
             normalized = normalized,
-            candidates = VehicleType.entries.map { it.name to it },
+            candidates = filteredCandidates,
             stopWords = VEHICLE_STOP_WORDS
         )
     }
@@ -141,6 +264,7 @@ object FuzzyMatcher {
         if (cleaned in stopWords || normalized in stopWords) return null
 
         var best: FuzzyMatchResult<T>? = null
+        var bestTargetLen = 0
 
         for ((targetName, enumValue) in candidates) {
             val maxAllowedDist = when {
@@ -157,8 +281,6 @@ object FuzzyMatcher {
 
             if (bestDist > maxAllowedDist) continue
 
-            // Extra strict guard on short 3-4 letter words to avoid random English false positives:
-            // require either distance 0 or OCR-plausible substitution when same length.
             if (targetName.length <= 4 && bestDist == 1) {
                 val plausible = isSingleOcrTypoOrEdit(bestCandidateStr, targetName)
                 if (!plausible) continue
@@ -169,21 +291,20 @@ object FuzzyMatcher {
             val minSimilarity = if (targetName.length <= 4) 0.66 else 0.71
             if (similarity < minSimilarity) continue
 
-            if (best == null || bestDist < best.distance ||
-                (bestDist == best.distance && similarity > best.similarity)
-            ) {
+            val isBetter = best == null ||
+                bestDist < best.distance ||
+                (bestDist == best.distance && targetName.length > bestTargetLen) ||
+                (bestDist == best.distance && targetName.length == bestTargetLen && similarity > best.similarity)
+
+            if (isBetter) {
                 best = FuzzyMatchResult(enumValue, bestDist, similarity, cleaned)
+                bestTargetLen = targetName.length
             }
         }
 
         return best
     }
 
-    /**
-     * Checks whether two strings within Levenshtein distance 1 represent a plausible
-     * game-font OCR misread (such as '0' for 'D'/'O', 'l'/'1' for 'I', '5' for 'S', or a missing char)
-     * rather than an unrelated English word.
-     */
     private fun isSingleOcrTypoOrEdit(candidate: String, target: String): Boolean {
         if (candidate.length == target.length) {
             val diffs = candidate.indices.filter { candidate[it] != target[it] }
@@ -193,8 +314,21 @@ object FuzzyMatcher {
             val c2 = target[idx]
             return (c1 to c2) in OCR_CONFUSION_PAIRS
         }
-        // Single dropped or extra char on 4+ letter track (e.g. "HIG" -> "HIGH", "DRT" -> "DIRT")
         return target.length >= 4
+    }
+
+    private fun normalizeLinePreservingSpaces(raw: String, targetIsTrack: Boolean = false): String {
+        val tokens = raw.uppercase().split(Regex("""\s+"""))
+        return tokens.joinToString(" ") { tok ->
+            // Keep punctuation at boundaries, normalize inner alphanumeric lookalikes
+            val alphaNum = tok.filter { it in 'A'..'Z' || it in '0'..'9' }
+            if (alphaNum.length >= 3) {
+                val norm = normalizeLookalikes(alphaNum, targetIsTrack = targetIsTrack)
+                tok.replace(alphaNum, norm)
+            } else {
+                tok
+            }
+        }
     }
 
     fun normalizeLookalikes(token: String, targetIsTrack: Boolean): String {
@@ -208,7 +342,6 @@ object FuzzyMatcher {
                 '4', '@' -> 'A'
                 '3' -> 'E'
                 '0' -> {
-                    // '0' at index 0 of a 4-letter token followed by 'I' is 'D' ("0IRT" -> "DIRT")
                     if (targetIsTrack && i == 0 && token.length == 4 &&
                         (token[1] == 'I' || token[1] == 'L' || token[1] == '1')
                     ) {
@@ -226,7 +359,6 @@ object FuzzyMatcher {
 
     fun sanitizeAlphaNumeric(raw: String): String {
         return raw.uppercase()
-            .replace("L", "L") // keep uppercase first; lookalike mapper handles L->I
             .filter { it in 'A'..'Z' || it in '0'..'9' }
     }
 

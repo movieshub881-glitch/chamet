@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
-    android:layout_width="wrap_content"
-    android:layout_height="wrap_content">
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
 
     <!-- Collapsed Draggable Floating Bubble -->
     <FrameLayout
@@ -36,18 +36,18 @@
             android:background="@drawable/bg_status_dot_cyan" />
     </FrameLayout>
 
-    <!-- Expanded Compact Floating HUD Window -->
+    <!-- Expanded Resizable & Rearrangeable Floating HUD Window -->
     <LinearLayout
         android:id="@+id/hudContainer"
-        android:layout_width="312dp"
-        android:layout_height="wrap_content"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
         android:background="@drawable/bg_overlay_hud"
         android:elevation="12dp"
         android:orientation="vertical"
-        android:padding="11dp"
+        android:padding="10dp"
         android:visibility="gone">
 
-        <!-- Draggable Header -->
+        <!-- Pinned Draggable Header Bar -->
         <LinearLayout
             android:id="@+id/hudDragHandle"
             android:layout_width="match_parent"
@@ -59,531 +59,639 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
+                android:ellipsize="end"
+                android:maxLines="1"
                 android:text="ChametAutoLogger AI"
                 android:textColor="@color/accent_cyan"
-                android:textSize="13sp"
+                android:textSize="12sp"
                 android:textStyle="bold" />
 
             <ImageButton
                 android:id="@+id/btnOverlayMinimize"
-                android:layout_width="26dp"
-                android:layout_height="26dp"
+                android:layout_width="28dp"
+                android:layout_height="28dp"
                 android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="Minimize"
+                android:contentDescription="Minimize to Bubble"
                 android:src="@android:drawable/arrow_up_float"
                 app:tint="@color/text_secondary" />
 
             <ImageButton
                 android:id="@+id/btnOverlayClose"
-                android:layout_width="26dp"
-                android:layout_height="26dp"
+                android:layout_width="28dp"
+                android:layout_height="28dp"
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="Close Overlay"
                 android:src="@android:drawable/ic_menu_close_clear_cancel"
                 app:tint="@color/accent_rose" />
         </LinearLayout>
 
-        <!-- Live AI Brain Stats Bar -->
-        <TextView
-            android:id="@+id/txtOverlayBrainStats"
+        <!-- Scrollable Responsive Content Body -->
+        <ScrollView
+            android:id="@+id/hudScrollBody"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="3dp"
-            android:background="@color/bg_surface_elevated"
-            android:paddingHorizontal="8dp"
-            android:paddingVertical="4dp"
-            android:text="Acc: 0.0%  |  Streak: 0  |  Eval: 0"
-            android:textColor="@color/accent_amber"
-            android:textSize="11sp"
-            android:textStyle="bold" />
-
-        <TextView
-            android:id="@+id/txtOverlayStatus"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
+            android:layout_height="0dp"
             android:layout_marginTop="4dp"
-            android:ellipsize="end"
-            android:maxLines="1"
-            android:text="Ready — tap Capture"
-            android:textColor="@color/text_secondary"
-            android:textSize="11sp" />
-
-        <!-- Controls Row -->
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:gravity="center_vertical"
-            android:orientation="horizontal">
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnOverlayCapture"
-                style="@style/Widget.Material3.Button.TonalButton"
-                android:layout_width="0dp"
-                android:layout_height="34dp"
-                android:layout_weight="1"
-                android:insetTop="0dp"
-                android:insetBottom="0dp"
-                android:paddingHorizontal="6dp"
-                android:text="Capture"
-                android:textSize="11sp"
-                app:backgroundTint="@color/accent_cyan_dim"
-                app:cornerRadius="8dp" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnOverlayHistory"
-                style="@style/Widget.Material3.Button.OutlinedButton"
-                android:layout_width="wrap_content"
-                android:layout_height="34dp"
-                android:layout_marginStart="4dp"
-                android:insetTop="0dp"
-                android:insetBottom="0dp"
-                android:minWidth="0dp"
-                android:paddingHorizontal="8dp"
-                android:text="Logs"
-                android:textSize="11sp"
-                app:cornerRadius="8dp"
-                app:strokeColor="@color/stroke_subtle" />
-
-            <com.google.android.material.switchmaterial.SwitchMaterial
-                android:id="@+id/switchOverlayAuto"
-                android:layout_width="wrap_content"
-                android:layout_height="34dp"
-                android:layout_marginStart="4dp"
-                android:text="3s"
-                android:textColor="@color/text_primary"
-                android:textSize="10sp" />
-
-            <com.google.android.material.switchmaterial.SwitchMaterial
-                android:id="@+id/switchOverlayDebug"
-                android:layout_width="wrap_content"
-                android:layout_height="34dp"
-                android:layout_marginStart="4dp"
-                android:text="Dbg"
-                android:textColor="@color/text_secondary"
-                android:textSize="10sp" />
-        </LinearLayout>
-
-        <!-- Track + Slot & 1-Tap Manual Override Chips -->
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="7dp"
-            android:background="@color/bg_surface_elevated"
-            android:orientation="vertical"
-            android:padding="7dp">
+            android:layout_weight="1"
+            android:fadeScrollbars="false"
+            android:fillViewport="true">
 
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
+                android:orientation="vertical">
 
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnChipTrack"
-                    style="@style/Widget.Material3.Button.OutlinedButton"
-                    android:layout_width="wrap_content"
-                    android:layout_height="28dp"
-                    android:insetTop="0dp"
-                    android:insetBottom="0dp"
-                    android:minWidth="0dp"
-                    android:paddingHorizontal="8dp"
-                    android:text="TRK: --"
-                    android:textColor="@color/accent_cyan"
-                    android:textSize="11sp"
-                    app:cornerRadius="6dp"
-                    app:strokeColor="@color/accent_cyan_dim" />
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnChipSlot"
-                    style="@style/Widget.Material3.Button.OutlinedButton"
-                    android:layout_width="wrap_content"
-                    android:layout_height="28dp"
-                    android:layout_marginStart="5dp"
-                    android:insetTop="0dp"
-                    android:insetBottom="0dp"
-                    android:minWidth="0dp"
-                    android:paddingHorizontal="8dp"
-                    android:text="S: --"
-                    android:textColor="@color/accent_cyan"
-                    android:textSize="11sp"
-                    app:cornerRadius="6dp"
-                    app:strokeColor="@color/accent_cyan_dim" />
-
+                <!-- Live AI Brain Stats Bar -->
                 <TextView
-                    android:id="@+id/txtOcrConfidenceBadge"
-                    android:layout_width="0dp"
+                    android:id="@+id/txtOverlayBrainStats"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:gravity="end"
-                    android:text="OCR 0%"
-                    android:textColor="@color/text_secondary"
+                    android:background="@color/bg_surface_elevated"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:paddingHorizontal="8dp"
+                    android:paddingVertical="4dp"
+                    android:text="Acc: 0.0%  |  Streak: 0  |  Eval: 0"
+                    android:textColor="@color/accent_amber"
                     android:textSize="10sp"
                     android:textStyle="bold" />
-            </LinearLayout>
-
-            <!-- 3-Car Lineup Override Chips -->
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="5dp"
-                android:orientation="horizontal">
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnChipCar1"
-                    style="@style/Widget.Material3.Button.OutlinedButton"
-                    android:layout_width="0dp"
-                    android:layout_height="28dp"
-                    android:layout_weight="1"
-                    android:insetTop="0dp"
-                    android:insetBottom="0dp"
-                    android:minWidth="0dp"
-                    android:paddingHorizontal="4dp"
-                    android:text="C1: --"
-                    android:textColor="@color/text_primary"
-                    android:textSize="10sp"
-                    app:cornerRadius="6dp"
-                    app:strokeColor="@color/stroke_subtle" />
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnChipCar2"
-                    style="@style/Widget.Material3.Button.OutlinedButton"
-                    android:layout_width="0dp"
-                    android:layout_height="28dp"
-                    android:layout_marginStart="4dp"
-                    android:layout_weight="1"
-                    android:insetTop="0dp"
-                    android:insetBottom="0dp"
-                    android:minWidth="0dp"
-                    android:paddingHorizontal="4dp"
-                    android:text="C2: --"
-                    android:textColor="@color/text_primary"
-                    android:textSize="10sp"
-                    app:cornerRadius="6dp"
-                    app:strokeColor="@color/stroke_subtle" />
-
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnChipCar3"
-                    style="@style/Widget.Material3.Button.OutlinedButton"
-                    android:layout_width="0dp"
-                    android:layout_height="28dp"
-                    android:layout_marginStart="4dp"
-                    android:layout_weight="1"
-                    android:insetTop="0dp"
-                    android:insetBottom="0dp"
-                    android:minWidth="0dp"
-                    android:paddingHorizontal="4dp"
-                    android:text="C3: --"
-                    android:textColor="@color/text_primary"
-                    android:textSize="10sp"
-                    app:cornerRadius="6dp"
-                    app:strokeColor="@color/stroke_subtle" />
-            </LinearLayout>
-
-            <TextView
-                android:id="@+id/txtOverlayWinner"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="4dp"
-                android:text="WINNER: --"
-                android:textColor="@color/accent_emerald"
-                android:textSize="11sp"
-                android:textStyle="bold"
-                android:visibility="gone" />
-        </LinearLayout>
-
-        <!-- Predicted Winner Badge & Probability Bars -->
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="7dp"
-            android:gravity="center_vertical"
-            android:orientation="horizontal">
-
-            <TextView
-                android:id="@+id/txtOverlayTopPickBadge"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:text="AI Prediction"
-                android:textColor="@color/accent_emerald"
-                android:textSize="12sp"
-                android:textStyle="bold" />
-
-            <TextView
-                android:id="@+id/txtOverlayConfidence"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:text="IDLE"
-                android:textColor="@color/accent_amber"
-                android:textSize="10sp"
-                android:textStyle="bold" />
-        </LinearLayout>
-
-        <LinearLayout
-            android:id="@+id/predictionListContainer"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="3dp"
-            android:orientation="vertical">
-
-            <TextView
-                android:id="@+id/txtPredictionEmpty"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="Scan screen or tap chips above to predict win %."
-                android:textColor="@color/text_muted"
-                android:textSize="11sp" />
-
-            <!-- Row 1 -->
-            <LinearLayout
-                android:id="@+id/predRow1"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="3dp"
-                android:orientation="vertical"
-                android:visibility="gone">
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:orientation="horizontal">
-
-                    <TextView
-                        android:id="@+id/txtPredName1"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="#1 SPORT"
-                        android:textColor="@color/accent_emerald"
-                        android:textSize="11sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:id="@+id/txtPredPct1"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="48.2%"
-                        android:textColor="@color/accent_emerald"
-                        android:textSize="11sp"
-                        android:textStyle="bold" />
-                </LinearLayout>
-
-                <ProgressBar
-                    android:id="@+id/barPred1"
-                    style="?android:attr/progressBarStyleHorizontal"
-                    android:layout_width="match_parent"
-                    android:layout_height="5dp"
-                    android:layout_marginTop="2dp"
-                    android:max="100"
-                    android:progressTint="@color/accent_emerald" />
 
                 <TextView
-                    android:id="@+id/txtPredReason1"
+                    android:id="@+id/txtOverlayStatus"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
+                    android:layout_marginTop="3dp"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:text="Ready — tap Capture"
                     android:textColor="@color/text_secondary"
                     android:textSize="10sp" />
-            </LinearLayout>
 
-            <!-- Row 2 -->
-            <LinearLayout
-                android:id="@+id/predRow2"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="5dp"
-                android:orientation="vertical"
-                android:visibility="gone">
-
+                <!-- Controls Row -->
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
+                    android:layout_marginTop="5dp"
+                    android:gravity="center_vertical"
                     android:orientation="horizontal">
 
-                    <TextView
-                        android:id="@+id/txtPredName2"
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnOverlayCapture"
+                        style="@style/Widget.Material3.Button.TonalButton"
                         android:layout_width="0dp"
-                        android:layout_height="wrap_content"
+                        android:layout_height="32dp"
                         android:layout_weight="1"
-                        android:text="#2 SUPER"
+                        android:autoSizeMaxTextSize="11sp"
+                        android:autoSizeMinTextSize="8sp"
+                        android:autoSizeTextType="uniform"
+                        android:insetTop="0dp"
+                        android:insetBottom="0dp"
+                        android:maxLines="1"
+                        android:paddingHorizontal="4dp"
+                        android:text="Capture"
+                        app:backgroundTint="@color/accent_cyan_dim"
+                        app:cornerRadius="8dp" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnOverlayHistory"
+                        style="@style/Widget.Material3.Button.OutlinedButton"
+                        android:layout_width="wrap_content"
+                        android:layout_height="32dp"
+                        android:layout_marginStart="4dp"
+                        android:autoSizeMaxTextSize="11sp"
+                        android:autoSizeMinTextSize="8sp"
+                        android:autoSizeTextType="uniform"
+                        android:insetTop="0dp"
+                        android:insetBottom="0dp"
+                        android:maxLines="1"
+                        android:minWidth="0dp"
+                        android:paddingHorizontal="8dp"
+                        android:text="Logs"
+                        app:cornerRadius="8dp"
+                        app:strokeColor="@color/stroke_subtle" />
+
+                    <com.google.android.material.switchmaterial.SwitchMaterial
+                        android:id="@+id/switchOverlayAuto"
+                        android:layout_width="wrap_content"
+                        android:layout_height="32dp"
+                        android:layout_marginStart="4dp"
+                        android:text="3s"
                         android:textColor="@color/text_primary"
-                        android:textSize="11sp"
-                        android:textStyle="bold" />
+                        android:textSize="10sp" />
 
-                    <TextView
-                        android:id="@+id/txtPredPct2"
+                    <com.google.android.material.switchmaterial.SwitchMaterial
+                        android:id="@+id/switchOverlayDebug"
                         android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="31.5%"
-                        android:textColor="@color/accent_cyan"
-                        android:textSize="11sp"
-                        android:textStyle="bold" />
+                        android:layout_height="32dp"
+                        android:layout_marginStart="3dp"
+                        android:text="Dbg"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="10sp" />
                 </LinearLayout>
 
-                <ProgressBar
-                    android:id="@+id/barPred2"
-                    style="?android:attr/progressBarStyleHorizontal"
-                    android:layout_width="match_parent"
-                    android:layout_height="4dp"
-                    android:layout_marginTop="2dp"
-                    android:max="100"
-                    android:progressTint="@color/accent_cyan" />
-
-                <TextView
-                    android:id="@+id/txtPredReason2"
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:textColor="@color/text_muted"
-                    android:textSize="10sp" />
-            </LinearLayout>
-
-            <!-- Row 3 -->
-            <LinearLayout
-                android:id="@+id/predRow3"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="5dp"
-                android:orientation="vertical"
-                android:visibility="gone">
-
+                <!-- Track + Slot & 1-Tap Manual Override Chips -->
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:background="@color/bg_surface_elevated"
+                    android:orientation="vertical"
+                    android:padding="6dp">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnChipTrack"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="wrap_content"
+                            android:layout_height="28dp"
+                            android:autoSizeMaxTextSize="11sp"
+                            android:autoSizeMinTextSize="8sp"
+                            android:autoSizeTextType="uniform"
+                            android:insetTop="0dp"
+                            android:insetBottom="0dp"
+                            android:maxLines="1"
+                            android:minWidth="0dp"
+                            android:paddingHorizontal="6dp"
+                            android:text="TRK: --"
+                            android:textColor="@color/accent_cyan"
+                            app:cornerRadius="6dp"
+                            app:strokeColor="@color/accent_cyan_dim" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnChipSlot"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="wrap_content"
+                            android:layout_height="28dp"
+                            android:layout_marginStart="4dp"
+                            android:autoSizeMaxTextSize="11sp"
+                            android:autoSizeMinTextSize="8sp"
+                            android:autoSizeTextType="uniform"
+                            android:insetTop="0dp"
+                            android:insetBottom="0dp"
+                            android:maxLines="1"
+                            android:minWidth="0dp"
+                            android:paddingHorizontal="6dp"
+                            android:text="S: --"
+                            android:textColor="@color/accent_cyan"
+                            app:cornerRadius="6dp"
+                            app:strokeColor="@color/accent_cyan_dim" />
+
+                        <TextView
+                            android:id="@+id/txtOcrConfidenceBadge"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:ellipsize="end"
+                            android:gravity="end"
+                            android:maxLines="1"
+                            android:text="OCR 0%"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="9sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <!-- 3-Car Lineup Override Chips -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:orientation="horizontal">
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnChipCar1"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="0dp"
+                            android:layout_height="26dp"
+                            android:layout_weight="1"
+                            android:autoSizeMaxTextSize="10sp"
+                            android:autoSizeMinTextSize="7sp"
+                            android:autoSizeTextType="uniform"
+                            android:ellipsize="end"
+                            android:insetTop="0dp"
+                            android:insetBottom="0dp"
+                            android:maxLines="1"
+                            android:minWidth="0dp"
+                            android:paddingHorizontal="3dp"
+                            android:text="C1: --"
+                            android:textColor="@color/text_primary"
+                            app:cornerRadius="6dp"
+                            app:strokeColor="@color/stroke_subtle" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnChipCar2"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="0dp"
+                            android:layout_height="26dp"
+                            android:layout_marginStart="3dp"
+                            android:layout_weight="1"
+                            android:autoSizeMaxTextSize="10sp"
+                            android:autoSizeMinTextSize="7sp"
+                            android:autoSizeTextType="uniform"
+                            android:ellipsize="end"
+                            android:insetTop="0dp"
+                            android:insetBottom="0dp"
+                            android:maxLines="1"
+                            android:minWidth="0dp"
+                            android:paddingHorizontal="3dp"
+                            android:text="C2: --"
+                            android:textColor="@color/text_primary"
+                            app:cornerRadius="6dp"
+                            app:strokeColor="@color/stroke_subtle" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnChipCar3"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="0dp"
+                            android:layout_height="26dp"
+                            android:layout_marginStart="3dp"
+                            android:layout_weight="1"
+                            android:autoSizeMaxTextSize="10sp"
+                            android:autoSizeMinTextSize="7sp"
+                            android:autoSizeTextType="uniform"
+                            android:ellipsize="end"
+                            android:insetTop="0dp"
+                            android:insetBottom="0dp"
+                            android:maxLines="1"
+                            android:minWidth="0dp"
+                            android:paddingHorizontal="3dp"
+                            android:text="C3: --"
+                            android:textColor="@color/text_primary"
+                            app:cornerRadius="6dp"
+                            app:strokeColor="@color/stroke_subtle" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:id="@+id/txtOverlayWinner"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:text="WINNER: --"
+                        android:textColor="@color/accent_emerald"
+                        android:textSize="11sp"
+                        android:textStyle="bold"
+                        android:visibility="gone" />
+                </LinearLayout>
+
+                <!-- Predicted Winner Badge & Probability Bars -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:gravity="center_vertical"
                     android:orientation="horizontal">
 
                     <TextView
-                        android:id="@+id/txtPredName3"
+                        android:id="@+id/txtOverlayTopPickBadge"
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
-                        android:text="#3 ATV"
-                        android:textColor="@color/text_secondary"
-                        android:textSize="11sp" />
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:text="AI Prediction"
+                        android:textColor="@color/accent_emerald"
+                        android:textSize="11sp"
+                        android:textStyle="bold" />
 
                     <TextView
-                        android:id="@+id/txtPredPct3"
+                        android:id="@+id/txtOverlayConfidence"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="20.3%"
-                        android:textColor="@color/text_secondary"
-                        android:textSize="11sp" />
+                        android:text="IDLE"
+                        android:textColor="@color/accent_amber"
+                        android:textSize="10sp"
+                        android:textStyle="bold" />
                 </LinearLayout>
 
-                <ProgressBar
-                    android:id="@+id/barPred3"
-                    style="?android:attr/progressBarStyleHorizontal"
-                    android:layout_width="match_parent"
-                    android:layout_height="4dp"
-                    android:layout_marginTop="2dp"
-                    android:max="100"
-                    android:progressTint="@color/text_secondary" />
-
-                <TextView
-                    android:id="@+id/txtPredReason3"
+                <LinearLayout
+                    android:id="@+id/predictionListContainer"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:textColor="@color/text_muted"
-                    android:textSize="10sp" />
+                    android:layout_marginTop="2dp"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:id="@+id/txtPredictionEmpty"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="Scan screen or tap chips above to predict win %."
+                        android:textColor="@color/text_muted"
+                        android:textSize="10sp" />
+
+                    <!-- Row 1 -->
+                    <LinearLayout
+                        android:id="@+id/predRow1"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="3dp"
+                        android:orientation="vertical"
+                        android:visibility="gone">
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:id="@+id/txtPredName1"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:ellipsize="end"
+                                android:maxLines="1"
+                                android:text="#1 SPORT"
+                                android:textColor="@color/accent_emerald"
+                                android:textSize="11sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/txtPredPct1"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="48.2%"
+                                android:textColor="@color/accent_emerald"
+                                android:textSize="11sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <ProgressBar
+                            android:id="@+id/barPred1"
+                            style="?android:attr/progressBarStyleHorizontal"
+                            android:layout_width="match_parent"
+                            android:layout_height="5dp"
+                            android:layout_marginTop="2dp"
+                            android:max="100"
+                            android:progressTint="@color/accent_emerald" />
+
+                        <TextView
+                            android:id="@+id/txtPredReason1"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:ellipsize="end"
+                            android:maxLines="1"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="9sp" />
+                    </LinearLayout>
+
+                    <!-- Row 2 -->
+                    <LinearLayout
+                        android:id="@+id/predRow2"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:orientation="vertical"
+                        android:visibility="gone">
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:id="@+id/txtPredName2"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:ellipsize="end"
+                                android:maxLines="1"
+                                android:text="#2 SUPER"
+                                android:textColor="@color/text_primary"
+                                android:textSize="10sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/txtPredPct2"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="31.5%"
+                                android:textColor="@color/accent_cyan"
+                                android:textSize="10sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <ProgressBar
+                            android:id="@+id/barPred2"
+                            style="?android:attr/progressBarStyleHorizontal"
+                            android:layout_width="match_parent"
+                            android:layout_height="4dp"
+                            android:layout_marginTop="2dp"
+                            android:max="100"
+                            android:progressTint="@color/accent_cyan" />
+
+                        <TextView
+                            android:id="@+id/txtPredReason2"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:ellipsize="end"
+                            android:maxLines="1"
+                            android:textColor="@color/text_muted"
+                            android:textSize="9sp" />
+                    </LinearLayout>
+
+                    <!-- Row 3 -->
+                    <LinearLayout
+                        android:id="@+id/predRow3"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:orientation="vertical"
+                        android:visibility="gone">
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:id="@+id/txtPredName3"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:ellipsize="end"
+                                android:maxLines="1"
+                                android:text="#3 ATV"
+                                android:textColor="@color/text_secondary"
+                                android:textSize="10sp" />
+
+                            <TextView
+                                android:id="@+id/txtPredPct3"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="20.3%"
+                                android:textColor="@color/text_secondary"
+                                android:textSize="10sp" />
+                        </LinearLayout>
+
+                        <ProgressBar
+                            android:id="@+id/barPred3"
+                            style="?android:attr/progressBarStyleHorizontal"
+                            android:layout_width="match_parent"
+                            android:layout_height="4dp"
+                            android:layout_marginTop="2dp"
+                            android:max="100"
+                            android:progressTint="@color/text_secondary" />
+
+                        <TextView
+                            android:id="@+id/txtPredReason3"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:ellipsize="end"
+                            android:maxLines="1"
+                            android:textColor="@color/text_muted"
+                            android:textSize="9sp" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <!-- Collapsible OCR Debug Panel -->
+                <LinearLayout
+                    android:id="@+id/debugOcrPanel"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:background="@color/bg_primary"
+                    android:orientation="vertical"
+                    android:padding="6dp"
+                    android:visibility="gone">
+
+                    <TextView
+                        android:id="@+id/txtDebugMatched"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:fontFamily="monospace"
+                        android:text="MATCHED: --"
+                        android:textColor="@color/accent_cyan"
+                        android:textSize="9sp" />
+
+                    <TextView
+                        android:id="@+id/txtDebugRawOcr"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="2dp"
+                        android:ellipsize="end"
+                        android:fontFamily="monospace"
+                        android:maxLines="4"
+                        android:text="RAW: --"
+                        android:textColor="@color/text_muted"
+                        android:textSize="9sp" />
+                </LinearLayout>
             </LinearLayout>
-        </LinearLayout>
+        </ScrollView>
 
-        <!-- 3 Quick-Save Winner Buttons -->
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="7dp"
-            android:text="Quick-Save Winner &amp; Train AI:"
-            android:textColor="@color/text_secondary"
-            android:textSize="10sp" />
-
+        <!-- Pinned Bottom Quick-Save Winner Bar + Bottom-Right Resize Grip Handle -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="4dp"
+            android:layout_marginTop="5dp"
+            android:gravity="bottom"
             android:orientation="horizontal">
 
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnQuickWinCar1"
-                style="@style/Widget.Material3.Button.TonalButton"
+            <LinearLayout
                 android:layout_width="0dp"
-                android:layout_height="32dp"
-                android:layout_weight="1"
-                android:enabled="false"
-                android:insetTop="0dp"
-                android:insetBottom="0dp"
-                android:minWidth="0dp"
-                android:paddingHorizontal="4dp"
-                android:text="CAR 1"
-                android:textSize="10sp"
-                app:backgroundTint="@color/bg_surface_elevated"
-                app:cornerRadius="8dp" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnQuickWinCar2"
-                style="@style/Widget.Material3.Button.TonalButton"
-                android:layout_width="0dp"
-                android:layout_height="32dp"
-                android:layout_marginStart="4dp"
-                android:layout_weight="1"
-                android:enabled="false"
-                android:insetTop="0dp"
-                android:insetBottom="0dp"
-                android:minWidth="0dp"
-                android:paddingHorizontal="4dp"
-                android:text="CAR 2"
-                android:textSize="10sp"
-                app:backgroundTint="@color/bg_surface_elevated"
-                app:cornerRadius="8dp" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnQuickWinCar3"
-                style="@style/Widget.Material3.Button.TonalButton"
-                android:layout_width="0dp"
-                android:layout_height="32dp"
-                android:layout_marginStart="4dp"
-                android:layout_weight="1"
-                android:enabled="false"
-                android:insetTop="0dp"
-                android:insetBottom="0dp"
-                android:minWidth="0dp"
-                android:paddingHorizontal="4dp"
-                android:text="CAR 3"
-                android:textSize="10sp"
-                app:backgroundTint="@color/bg_surface_elevated"
-                app:cornerRadius="8dp" />
-        </LinearLayout>
-
-        <!-- Collapsible OCR Debug Panel -->
-        <LinearLayout
-            android:id="@+id/debugOcrPanel"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="7dp"
-            android:background="@color/bg_primary"
-            android:orientation="vertical"
-            android:padding="6dp"
-            android:visibility="gone">
-
-            <TextView
-                android:id="@+id/txtDebugMatched"
-                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:fontFamily="monospace"
-                android:text="MATCHED: --"
-                android:textColor="@color/accent_cyan"
-                android:textSize="9sp" />
+                android:layout_weight="1"
+                android:orientation="vertical">
 
-            <TextView
-                android:id="@+id/txtDebugRawOcr"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="2dp"
-                android:ellipsize="end"
-                android:fontFamily="monospace"
-                android:maxLines="4"
-                android:text="RAW: --"
-                android:textColor="@color/text_muted"
-                android:textSize="9sp" />
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:text="Quick-Save Winner &amp; Train AI:"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="9sp" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="3dp"
+                    android:orientation="horizontal">
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnQuickWinCar1"
+                        style="@style/Widget.Material3.Button.TonalButton"
+                        android:layout_width="0dp"
+                        android:layout_height="30dp"
+                        android:layout_weight="1"
+                        android:autoSizeMaxTextSize="10sp"
+                        android:autoSizeMinTextSize="7sp"
+                        android:autoSizeTextType="uniform"
+                        android:ellipsize="end"
+                        android:enabled="false"
+                        android:insetTop="0dp"
+                        android:insetBottom="0dp"
+                        android:maxLines="1"
+                        android:minWidth="0dp"
+                        android:paddingHorizontal="3dp"
+                        android:text="CAR 1"
+                        app:backgroundTint="@color/bg_surface_elevated"
+                        app:cornerRadius="7dp" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnQuickWinCar2"
+                        style="@style/Widget.Material3.Button.TonalButton"
+                        android:layout_width="0dp"
+                        android:layout_height="30dp"
+                        android:layout_marginStart="3dp"
+                        android:layout_weight="1"
+                        android:autoSizeMaxTextSize="10sp"
+                        android:autoSizeMinTextSize="7sp"
+                        android:autoSizeTextType="uniform"
+                        android:ellipsize="end"
+                        android:enabled="false"
+                        android:insetTop="0dp"
+                        android:insetBottom="0dp"
+                        android:maxLines="1"
+                        android:minWidth="0dp"
+                        android:paddingHorizontal="3dp"
+                        android:text="CAR 2"
+                        app:backgroundTint="@color/bg_surface_elevated"
+                        app:cornerRadius="7dp" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnQuickWinCar3"
+                        style="@style/Widget.Material3.Button.TonalButton"
+                        android:layout_width="0dp"
+                        android:layout_height="30dp"
+                        android:layout_marginStart="3dp"
+                        android:layout_weight="1"
+                        android:autoSizeMaxTextSize="10sp"
+                        android:autoSizeMinTextSize="7sp"
+                        android:autoSizeTextType="uniform"
+                        android:ellipsize="end"
+                        android:enabled="false"
+                        android:insetTop="0dp"
+                        android:insetBottom="0dp"
+                        android:maxLines="1"
+                        android:minWidth="0dp"
+                        android:paddingHorizontal="3dp"
+                        android:text="CAR 3"
+                        app:backgroundTint="@color/bg_surface_elevated"
+                        app:cornerRadius="7dp" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <!-- Bottom-Right Drag-to-Resize Grip -->
+            <FrameLayout
+                android:id="@+id/resizeGripHandle"
+                android:layout_width="28dp"
+                android:layout_height="28dp"
+                android:layout_marginStart="4dp"
+                android:clickable="true"
+                android:contentDescription="Drag to resize overlay window"
+                android:focusable="true">
+
+                <ImageView
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
+                    android:layout_gravity="bottom|end"
+                    android:contentDescription="Resize grip"
+                    android:src="@drawable/ic_resize_grip" />
+            </FrameLayout>
         </LinearLayout>
     </LinearLayout>
 

@@ -6,12 +6,13 @@ import com.chamet.autologger.domain.model.VehicleType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RaceSessionTrackerTest {
 
     @Test
-    fun `requires 2 consecutive frames before confirming track slot and lineup`() {
+    fun `requires 2 consecutive frames logs structured round details and blocks duplicate screen scans`() {
         val tracker = RaceSessionTracker()
         val brain = AiBrainState()
 
@@ -22,7 +23,6 @@ class RaceSessionTrackerTest {
             winner = null,
             rawText = "EXP 1"
         )
-        // First reading -> must wait for 2nd confirming frame
         val step1 = tracker.processFrame(
             frame = noisyFlicker,
             history = emptyList(),
@@ -34,7 +34,6 @@ class RaceSessionTrackerTest {
         assertNull(step1.activeTrack)
         assertNull(step1.prediction)
 
-        // Different flickering frame -> resets streak, still pending
         val realPreRace = ParsedOcrFrame(
             trackType = TrackType.DESS,
             trackSlot = 2,
@@ -52,7 +51,6 @@ class RaceSessionTrackerTest {
         assertEquals(FrameStatus.PENDING_CONSENSUS, step2.status)
         assertNull(step2.activeTrack)
 
-        // Second consecutive matching frame -> confirmed & AI prediction active
         val step3 = tracker.processFrame(
             frame = realPreRace,
             history = emptyList(),
@@ -66,7 +64,6 @@ class RaceSessionTrackerTest {
         assertEquals(100, step3.ocrConfidencePercent)
         assertNotNull(step3.prediction)
 
-        // Winner frame logs round, runs updateAIBrain, and deduplicates subsequent identical frame
         val winnerFrame = ParsedOcrFrame(
             trackType = null,
             trackSlot = null,
@@ -82,19 +79,37 @@ class RaceSessionTrackerTest {
             nowMillis = 1_009_000L
         )
         assertEquals(FrameStatus.ROUND_LOGGED, step4.status)
-        assertNotNull(step4.loggedRound)
-        assertNotNull(step4.updatedBrainState)
-        assertEquals(1, step4.updatedBrainState?.evaluatedCount)
+        val logged = step4.loggedRound!!
+        assertEquals("HIT", logged.hitMissStatus)
+        assertTrue(logged.predictionDetails.contains("ORV"))
+        assertTrue(logged.predictionDetails.contains("SPORT"))
+        assertTrue(logged.predictionDetails.contains("SUV"))
+        val copyable = logged.toCopyableText(rowNumber = 1)
+        assertTrue(copyable.contains("Round #1"))
+        assertTrue(copyable.contains("Status: HIT"))
+        assertTrue(copyable.contains("Actual Winner: ORV"))
 
+        // Auto-capture stays debounced on repeated frames
         val step5 = tracker.processFrame(
             frame = winnerFrame,
-            history = listOf(step4.loggedRound!!),
+            history = listOf(logged),
             brainState = step4.updatedBrainState!!,
             isAutoCapture = true,
             nowMillis = 1_012_000L
         )
         assertEquals(FrameStatus.ALREADY_LOGGED_DUPLICATE, step5.status)
         assertNull(step5.loggedRound)
+
+        // Manual OCR scan within 45s on same unchanged winner screen is also debounced
+        val step6 = tracker.processFrame(
+            frame = winnerFrame,
+            history = listOf(logged),
+            brainState = step4.updatedBrainState!!,
+            isAutoCapture = false,
+            nowMillis = 1_020_000L
+        )
+        assertEquals(FrameStatus.ALREADY_LOGGED_DUPLICATE, step6.status)
+        assertNull(step6.loggedRound)
     }
 
     @Test
@@ -115,15 +130,16 @@ class RaceSessionTrackerTest {
         assertNotNull(overridden.prediction)
 
         val quickSaved = tracker.logManualWinner(
-            winner = VehicleType.MONSTER,
+            winner = VehicleType.STOCK,
             history = emptyList(),
             brainState = brain,
             nowMillis = 2_000_000L
         )
         assertNotNull(quickSaved)
         assertEquals(FrameStatus.ROUND_LOGGED, quickSaved!!.status)
-        assertEquals(VehicleType.MONSTER, quickSaved.loggedRound?.winner)
+        assertEquals(VehicleType.STOCK, quickSaved.loggedRound?.winner)
+        assertEquals("MISS", quickSaved.loggedRound?.hitMissStatus)
         assertEquals(1, quickSaved.updatedBrainState?.evaluatedCount)
-        assertEquals(1, quickSaved.updatedBrainState?.correctCount)
+        assertEquals(0, quickSaved.updatedBrainState?.correctCount)
     }
 }

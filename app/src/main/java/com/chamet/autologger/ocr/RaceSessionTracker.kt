@@ -42,6 +42,8 @@ class RaceSessionTracker(
     private var lastPrediction: AiPredictionResult? = null
     private var lastLoggedSignature: String? = null
     private var lastLoggedAtMillis: Long = 0L
+    private var lastQuickSaveSignature: String? = null
+    private var lastQuickSaveAtMillis: Long = 0L
 
     private var currentTrack: TrackType? = null
     private var currentSlot: Int? = null
@@ -179,7 +181,7 @@ class RaceSessionTracker(
             prediction = prediction,
             brainState = brainState,
             isAutoCapture = isAutoCapture,
-            bypassDedup = false,
+            isManualQuickSave = false,
             consensusPercent = consensus.confidencePercent,
             consensusInfo = consensusLabel,
             rawText = frame.rawText,
@@ -263,7 +265,7 @@ class RaceSessionTracker(
             prediction = prediction,
             brainState = brainState,
             isAutoCapture = false,
-            bypassDedup = true,
+            isManualQuickSave = true,
             consensusPercent = 100,
             consensusInfo = "QUICK-LOG",
             rawText = "",
@@ -280,7 +282,7 @@ class RaceSessionTracker(
         prediction: AiPredictionResult?,
         brainState: AiBrainState,
         isAutoCapture: Boolean,
-        bypassDedup: Boolean,
+        isManualQuickSave: Boolean,
         consensusPercent: Int,
         consensusInfo: String,
         rawText: String,
@@ -288,9 +290,19 @@ class RaceSessionTracker(
         nowMillis: Long
     ): SessionFrameUpdate {
         val signature = "${track.name}-$slot-${lineup.joinToString(",") { it.name }}-${winner.name}"
-        val withinCooldown = (nowMillis - lastLoggedAtMillis) < AUTO_DEDUP_COOLDOWN_MS
 
-        if (!bypassDedup && signature == lastLoggedSignature && (isAutoCapture || withinCooldown)) {
+        // Strict duplicate protection:
+        // - For OCR scans (auto or manual), prevent re-logging the exact same race result while it stays on screen
+        //   (auto-capture stays blocked until round changes; manual OCR scan debounced for 45s).
+        // - For explicit Quick-Save buttons, debounce rapid accidental double-taps (< 2s).
+        val isDuplicateOcr = if (isManualQuickSave) {
+            signature == lastQuickSaveSignature && (nowMillis - lastQuickSaveAtMillis) < QUICK_SAVE_DEBOUNCE_MS
+        } else {
+            val withinManualScanCooldown = (nowMillis - lastLoggedAtMillis) < MANUAL_OCR_DEDUP_COOLDOWN_MS
+            signature == lastLoggedSignature && (isAutoCapture || withinManualScanCooldown)
+        }
+
+        if (isDuplicateOcr) {
             return SessionFrameUpdate(
                 status = FrameStatus.ALREADY_LOGGED_DUPLICATE,
                 statusMessage = "Winner ${winner.name} already logged",
@@ -320,6 +332,22 @@ class RaceSessionTracker(
 
         val formattedTime = formatTimestamp(nowMillis)
         val topPick = prediction?.topPick
+        val predictionDetails = prediction?.predictions?.joinToString(" | ") { pred ->
+            String.format(
+                Locale.US,
+                "%s %.1f%% [%s]",
+                pred.vehicle.name,
+                pred.winProbabilityPercent,
+                pred.reasonTag
+            )
+        }.orEmpty()
+
+        val hitMissStatus = when {
+            topPick == null -> "N/A"
+            topPick.vehicle == winner -> "HIT"
+            else -> "MISS"
+        }
+
         val newRound = RaceRound(
             timestampMillis = nowMillis,
             formattedTimestamp = formattedTime,
@@ -330,15 +358,21 @@ class RaceSessionTracker(
             vehicle3 = lineup[2],
             winner = winner,
             predictedWinner = topPick?.vehicle,
-            predictedWinPercent = topPick?.winProbabilityPercent
+            predictedWinPercent = topPick?.winProbabilityPercent,
+            predictionDetails = predictionDetails,
+            hitMissStatus = hitMissStatus
         )
 
         lastLoggedSignature = signature
         lastLoggedAtMillis = nowMillis
+        if (isManualQuickSave) {
+            lastQuickSaveSignature = signature
+            lastQuickSaveAtMillis = nowMillis
+        }
 
         return SessionFrameUpdate(
             status = FrameStatus.ROUND_LOGGED,
-            statusMessage = "Logged ${track.name}-$slot • WIN: ${winner.name}",
+            statusMessage = "Logged ${track.name}-$slot • WIN: ${winner.name} ($hitMissStatus)",
             activeTrack = track,
             activeSlot = slot,
             activeLineup = lineup,
@@ -361,6 +395,8 @@ class RaceSessionTracker(
         lastPrediction = null
         lastLoggedSignature = null
         lastLoggedAtMillis = 0L
+        lastQuickSaveSignature = null
+        lastQuickSaveAtMillis = 0L
     }
 
     private fun buildConsensusInfo(c: ConsensusSnapshot): String {
@@ -385,7 +421,8 @@ class RaceSessionTracker(
     }
 
     companion object {
-        private const val AUTO_DEDUP_COOLDOWN_MS = 15_000L
+        private const val MANUAL_OCR_DEDUP_COOLDOWN_MS = 45_000L
+        private const val QUICK_SAVE_DEBOUNCE_MS = 2_000L
 
         fun formatTimestamp(millis: Long): String {
             val formatter = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)

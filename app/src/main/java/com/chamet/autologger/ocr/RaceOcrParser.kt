@@ -76,6 +76,12 @@ class RaceOcrParser {
         val height: Int get() = (bottom - top).coerceAtLeast(1)
     }
 
+    private data class IndexedLine(
+        val lineIndex: Int,
+        val blockIndex: Int,
+        val line: OcrLine
+    )
+
     private data class TrackCandidate(
         val trackType: TrackType,
         val element: SpatialElement,
@@ -88,7 +94,8 @@ class RaceOcrParser {
         val vehicle: VehicleType,
         val element: SpatialElement,
         val distance: Int,
-        val similarity: Double
+        val similarity: Double,
+        val isCompound: Boolean = false
     )
 
     fun parse(document: OcrDocument): ParsedOcrFrame {
@@ -101,7 +108,7 @@ class RaceOcrParser {
         )
 
         val spatialElements = mutableListOf<SpatialElement>()
-        val spatialLines = mutableListOf<OcrLine>()
+        val indexedLines = mutableListOf<IndexedLine>()
         var globalLineIdx = 0
 
         sortedBlocks.forEachIndexed { blockIdx, block ->
@@ -111,7 +118,8 @@ class RaceOcrParser {
             lines.forEach { line ->
                 val trimmed = line.text.trim()
                 if (trimmed.isNotEmpty()) {
-                    spatialLines.add(line.copy(text = trimmed))
+                    val cleanLine = line.copy(text = trimmed)
+                    indexedLines.add(IndexedLine(globalLineIdx, blockIdx, cleanLine))
                     if (line.elements.isNotEmpty()) {
                         line.elements
                             .sortedWith(compareBy<OcrElement>({ it.top / 20 }, { it.left }))
@@ -132,7 +140,6 @@ class RaceOcrParser {
                                 }
                             }
                     } else {
-                        // Synthesize per-token spatial boxes when caller only supplied OcrLine
                         val tokens = trimmed.split(WHITESPACE_REGEX).filter { it.isNotEmpty() }
                         val lineW = (line.right - line.left).coerceAtLeast(tokens.size * 20)
                         val stepW = (lineW / tokens.size.coerceAtLeast(1)).coerceAtLeast(1)
@@ -156,26 +163,26 @@ class RaceOcrParser {
             }
         }
 
-        // Global reading sort: Y top-to-bottom (row-clustered) then X left-to-right
         val orderedElements = spatialElements.sortedWith(
             compareBy<SpatialElement>({ it.centerY / ROW_BUCKET_PX }, { it.centerX })
         )
 
-        val rawText = spatialLines.joinToString("\n") { it.text }
+        val rawText = indexedLines.joinToString("\n") { it.line.text }
 
-        val trackMatch = detectTrack(orderedElements, spatialLines)
+        // Pre-merge compound vehicles (e.g., "STOCK" + "CAR", "SPORTS" + "CAR", "SUPER" + "CAR",
+        // "MONSTER" + "TRUCK") across same-line elements AND wrapped lines inside the same block
+        // so "CAR" inside "STOCK CAR" is consumed once and never triggers a false "CAR" match.
+        val mergedVehicleHits = buildCompoundAwareVehicleHits(orderedElements, indexedLines)
+
+        val trackMatch = detectTrack(orderedElements, indexedLines)
         val slotMatch = detectSlot(
             trackMatch = trackMatch,
             elements = orderedElements,
-            lines = spatialLines,
+            lines = indexedLines,
             frameWidth = document.frameWidth
         )
-        val (winner, winnerLineIndices) = detectWinner(orderedElements, spatialLines)
-        val vehicleHits = detectVehicles(
-            elements = orderedElements,
-            lines = spatialLines,
-            excludedLineIndices = winnerLineIndices
-        )
+        val (winner, winnerLineIndices) = detectWinner(mergedVehicleHits, indexedLines)
+        val vehicleHits = selectTopVehicles(mergedVehicleHits, winnerLineIndices)
 
         val vehicles = vehicleHits.map { it.vehicle }
 
@@ -232,9 +239,154 @@ class RaceOcrParser {
         return parse(syntheticLines, frameWidth = frameWidth, frameHeight = frameHeight)
     }
 
+    /**
+     * Builds compound-aware VehicleHit entries across all elements while ensuring that
+     * secondary qualifier tokens ("CAR", "TRUCK", "BIKE", "CYCLE") inside "STOCK CAR",
+     * "SPORTS CAR", "SUPER CAR", or "MONSTER TRUCK" are consumed and never double-matched as CAR.
+     */
+    private fun buildCompoundAwareVehicleHits(
+        elements: List<SpatialElement>,
+        indexedLines: List<IndexedLine>
+    ): List<VehicleHit> {
+        val hits = mutableListOf<VehicleHit>()
+        val consumedElementIndices = mutableSetOf<Int>()
+
+        // 1. Check horizontal element pairs on the same line (e.g. "STOCK" + "CAR", "ST0CK" + "CAR")
+        indexedLines.forEach { (lineIdx, _, _) ->
+            val lineElemIndices = elements.indices
+                .filter { elements[it].lineIndex == lineIdx }
+                .sortedBy { elements[it].centerX }
+
+            var i = 0
+            while (i < lineElemIndices.size) {
+                val idxA = lineElemIndices[i]
+                if (idxA in consumedElementIndices) {
+                    i++
+                    continue
+                }
+                if (i + 1 < lineElemIndices.size) {
+                    val idxB = lineElemIndices[i + 1]
+                    val tokA = elements[idxA].text
+                    val tokB = elements[idxB].text
+                    val normB = FuzzyMatcher.sanitizeAlphaNumeric(tokB)
+
+                    val combined = tokA + tokB
+                    val compoundFuzzy = FuzzyMatcher.matchVehicle(combined)
+                    val isExplicitCompoundPair = compoundFuzzy != null &&
+                        compoundFuzzy.value in COMPOUND_SPECIFIC_VEHICLES &&
+                        (normB == "CAR" || normB == "C4R" || normB == "TRUCK" || normB == "BIKE" || normB == "CYCLE")
+
+                    if (isExplicitCompoundPair && compoundFuzzy != null) {
+                        val mergedSpan = elements[idxA].copy(
+                            text = "${tokA} ${tokB}",
+                            right = maxOf(elements[idxA].right, elements[idxB].right),
+                            bottom = maxOf(elements[idxA].bottom, elements[idxB].bottom)
+                        )
+                        hits.add(
+                            VehicleHit(
+                                vehicle = compoundFuzzy.value,
+                                element = mergedSpan,
+                                distance = compoundFuzzy.distance,
+                                similarity = compoundFuzzy.similarity,
+                                isCompound = true
+                            )
+                        )
+                        consumedElementIndices.add(idxA)
+                        consumedElementIndices.add(idxB)
+                        i += 2
+                        continue
+                    }
+                }
+                i++
+            }
+        }
+
+        // 2. Check vertically wrapped compound pairs inside the same OcrBlock (e.g., "STOCK\nCAR")
+        val blockGroups = indexedLines.groupBy { it.blockIndex }
+        blockGroups.values.forEach { blockLines ->
+            val sortedBlockLines = blockLines.sortedBy { it.line.top }
+            for (k in 0 until sortedBlockLines.size - 1) {
+                val lineA = sortedBlockLines[k]
+                val lineB = sortedBlockLines[k + 1]
+                val gap = lineB.line.top - lineA.line.bottom
+                if (gap > lineA.line.height * 2.5) continue
+
+                val elemsA = elements.indices.filter {
+                    elements[it].lineIndex == lineA.lineIndex && it !in consumedElementIndices
+                }
+                val elemsB = elements.indices.filter {
+                    elements[it].lineIndex == lineB.lineIndex && it !in consumedElementIndices
+                }
+                if (elemsA.size == 1 && elemsB.size == 1) {
+                    val idxA = elemsA.first()
+                    val idxB = elemsB.first()
+                    val normB = FuzzyMatcher.sanitizeAlphaNumeric(elements[idxB].text)
+                    val compoundFuzzy = FuzzyMatcher.matchVehicle(elements[idxA].text + elements[idxB].text)
+                    if (compoundFuzzy != null &&
+                        compoundFuzzy.value in COMPOUND_SPECIFIC_VEHICLES &&
+                        (normB == "CAR" || normB == "C4R" || normB == "TRUCK")
+                    ) {
+                        val mergedSpan = elements[idxA].copy(
+                            text = "${elements[idxA].text} ${elements[idxB].text}",
+                            right = maxOf(elements[idxA].right, elements[idxB].right),
+                            bottom = maxOf(elements[idxA].bottom, elements[idxB].bottom)
+                        )
+                        hits.add(
+                            VehicleHit(
+                                vehicle = compoundFuzzy.value,
+                                element = mergedSpan,
+                                distance = compoundFuzzy.distance,
+                                similarity = compoundFuzzy.similarity,
+                                isCompound = true
+                            )
+                        )
+                        consumedElementIndices.add(idxA)
+                        consumedElementIndices.add(idxB)
+                    }
+                }
+            }
+        }
+
+        // 3. Match remaining individual elements using longest-first FuzzyMatcher
+        elements.forEachIndexed { index, elem ->
+            if (index in consumedElementIndices) return@forEachIndexed
+
+            // If element text itself contains multiple words (e.g. unsplit "STOCK CAR"),
+            // run priority span extraction first so "CAR" never leaks out.
+            val prioritizedSpans = FuzzyMatcher.extractPrioritizedVehicles(elem.text)
+            if (prioritizedSpans.isNotEmpty()) {
+                prioritizedSpans.forEach { span ->
+                    hits.add(
+                        VehicleHit(
+                            vehicle = span.value,
+                            element = elem,
+                            distance = 0,
+                            similarity = 1.0,
+                            isCompound = span.value in COMPOUND_SPECIFIC_VEHICLES
+                        )
+                    )
+                }
+                return@forEachIndexed
+            }
+
+            val fuzzy = FuzzyMatcher.matchVehicle(elem.text) ?: return@forEachIndexed
+            hits.add(
+                VehicleHit(
+                    vehicle = fuzzy.value,
+                    element = elem,
+                    distance = fuzzy.distance,
+                    similarity = fuzzy.similarity,
+                    isCompound = fuzzy.value in COMPOUND_SPECIFIC_VEHICLES
+                )
+            )
+        }
+
+        return hits
+    }
+
     private fun detectTrack(
         elements: List<SpatialElement>,
-        lines: List<OcrLine>
+        lines: List<IndexedLine>
     ): TrackCandidate? {
         val candidates = mutableListOf<TrackCandidate>()
 
@@ -274,9 +426,28 @@ class RaceOcrParser {
             }
         }
 
-        // 2. Fallback: look at full lines for patterns like "TRACK: HIGH 2" or "HIGH - 2"
+        // 2. Fallback: look at full lines using strict word-boundary track priority
         if (candidates.isEmpty()) {
-            lines.forEachIndexed { lineIdx, line ->
+            lines.forEach { (lineIdx, _, line) ->
+                val spanMatch = FuzzyMatcher.extractPrioritizedTrack(line.text)
+                if (spanMatch != null) {
+                    val afterSpan = line.text.substring(spanMatch.endIndex).trim()
+                    val trailingDigit = Regex("""^[-:#(\s]*([123])\b""").find(afterSpan)
+                        ?.groupValues?.getOrNull(1)?.toIntOrNull()
+                    val synthElem = elements.firstOrNull { it.lineIndex == lineIdx }
+                        ?: SpatialElement(spanMatch.matchedText, line.left, line.top, line.right, line.bottom, 0, lineIdx)
+                    candidates.add(
+                        TrackCandidate(
+                            trackType = spanMatch.value,
+                            element = synthElem,
+                            inlineSlot = trailingDigit,
+                            distance = 0,
+                            similarity = 1.0
+                        )
+                    )
+                    return@forEach
+                }
+
                 val tokens = line.text.uppercase().split(TOKEN_SPLIT_REGEX).filter { it.isNotEmpty() }
                 tokens.forEachIndexed { tokIdx, tok ->
                     val fuzzy = FuzzyMatcher.matchTrack(tok)
@@ -300,7 +471,6 @@ class RaceOcrParser {
 
         if (candidates.isEmpty()) return null
 
-        // Prefer exact match (distance 0), then explicit inline slot, then highest similarity, then top-most Y
         return candidates.sortedWith(
             compareBy<TrackCandidate>(
                 { it.distance },
@@ -314,27 +484,24 @@ class RaceOcrParser {
     private fun detectSlot(
         trackMatch: TrackCandidate?,
         elements: List<SpatialElement>,
-        lines: List<OcrLine>,
+        lines: List<IndexedLine>,
         frameWidth: Int
     ): Int? {
-        // 1. Directly attached digit on track token (e.g. "HIGH-2", "DIRT3")
         trackMatch?.inlineSlot?.let { return it }
 
-        // 2. Explicit labeled slot on any line ("SLOT 2", "TRACK: 3", "LANE #1", "S2")
-        for (line in lines) {
+        for ((_, _, line) in lines) {
             val upper = line.text.uppercase()
             val explicit = EXPLICIT_SLOT_REGEX.find(upper)
             val slot = explicit?.groupValues?.getOrNull(1)?.toIntOrNull()
             if (slot != null && slot in 1..3) return slot
         }
 
-        // 3. Nearest standalone slot digit element ("1", "2", "3", "#2") in spatial proximity to track element
         if (trackMatch != null) {
             val anchor = trackMatch.element
             val maxDy = (anchor.height * 3.5).toInt().coerceAtLeast(140)
             val maxDx = (frameWidth * 0.42f).toInt().coerceAtLeast(280)
 
-            var bestSlot: Pair<Int, Int>? = null // (spatial distance, slot)
+            var bestSlot: Pair<Int, Int>? = null
             for (elem in elements) {
                 if (elem === anchor) continue
                 val cleanToken = elem.text.trim().uppercase()
@@ -353,11 +520,8 @@ class RaceOcrParser {
             }
             if (bestSlot != null) return bestSlot.second
 
-            // 4. Spatial horizontal column inference when element bounding box clearly sits
-            // in the left/center/right third of a multi-column layout (not centered header).
             if (frameWidth > 0 && anchor.left > 0 && anchor.right > anchor.left) {
                 val ratio = anchor.centerX.toFloat() / frameWidth.toFloat()
-                // Only infer left(1) / right(3) / center(2) when element width is compact (<45% of screen)
                 val elemWidthRatio = (anchor.right - anchor.left).toFloat() / frameWidth.toFloat()
                 if (elemWidthRatio < 0.40f) {
                     return when {
@@ -373,18 +537,17 @@ class RaceOcrParser {
     }
 
     private fun detectWinner(
-        elements: List<SpatialElement>,
-        lines: List<OcrLine>
+        vehicleHits: List<VehicleHit>,
+        lines: List<IndexedLine>
     ): Pair<VehicleType?, Set<Int>> {
         val winnerLineIndices = mutableSetOf<Int>()
 
-        // 1. Same-line winner keyword + vehicle (using fuzzy matching on nearby tokens)
-        lines.forEachIndexed { lineIdx, line ->
+        // 1. Same-line winner keyword + prioritized/compound-merged vehicle
+        lines.forEach { (lineIdx, _, line) ->
             val upper = line.text.uppercase()
-            val winMatch = WINNER_KEYWORD_REGEX.find(upper) ?: return@forEachIndexed
+            val winMatch = WINNER_KEYWORD_REGEX.find(upper) ?: return@forEach
             winnerLineIndices.add(lineIdx)
 
-            val lineElems = elements.filter { it.lineIndex == lineIdx }
             val keywordOffset = (winMatch.range.first + winMatch.range.last) / 2
             val keywordCenterX = if (line.text.isNotEmpty()) {
                 line.left + ((line.right - line.left) * keywordOffset) / line.text.length.coerceAtLeast(1)
@@ -392,141 +555,77 @@ class RaceOcrParser {
                 line.centerX
             }
 
-            // Try matching compound 2-word vehicle names first (e.g. "SPORTS CAR")
-            val candidatesOnLine = mutableListOf<Pair<Int, FuzzyMatchResult<VehicleType>>>()
-            lineElems.forEach { elem ->
-                val fuzzy = FuzzyMatcher.matchVehicle(elem.text)
-                if (fuzzy != null) {
-                    candidatesOnLine.add(abs(elem.centerX - keywordCenterX) to fuzzy)
+            // Priority check 1: Strict prioritized spans on the raw line ("STOCK CAR WINS!", "WINNER: STOCK CAR")
+            val spanMatches = FuzzyMatcher.extractPrioritizedVehicles(line.text)
+            if (spanMatches.isNotEmpty()) {
+                val closestSpan = spanMatches.minByOrNull { abs((it.startIndex + it.endIndex) / 2 - keywordOffset) }
+                if (closestSpan != null) {
+                    return closestSpan.value to winnerLineIndices
                 }
             }
 
-            if (candidatesOnLine.isNotEmpty()) {
-                val best = candidatesOnLine.sortedWith(
-                    compareBy<Pair<Int, FuzzyMatchResult<VehicleType>>>(
-                        { it.second.distance },
-                        { it.first }
+            // Priority check 2: Compound-merged hits on this line (handles noisy tokens like "ST0CK CAR")
+            val hitsOnLine = vehicleHits.filter { it.element.lineIndex == lineIdx }
+            if (hitsOnLine.isNotEmpty()) {
+                val best = hitsOnLine.sortedWith(
+                    compareBy<VehicleHit>(
+                        { it.distance },
+                        { if (it.vehicle == VehicleType.CAR) 1 else 0 },
+                        { abs(it.element.centerX - keywordCenterX) }
                     )
                 ).first()
-                return best.second.value to winnerLineIndices
+                return best.vehicle to winnerLineIndices
             }
         }
 
-        // 2. Multi-line winner banner ("WINNER" block above or adjacent to vehicle label)
-        lines.forEachIndexed { lineIdx, line ->
+        // 2. Multi-line winner banner ("WINNER" above "STOCK CAR" / "ORV")
+        lines.forEach { (lineIdx, _, line) ->
             val upper = line.text.uppercase()
-            if (!WINNER_KEYWORD_REGEX.containsMatchIn(upper)) return@forEachIndexed
+            if (!WINNER_KEYWORD_REGEX.containsMatchIn(upper)) return@forEach
             winnerLineIndices.add(lineIdx)
 
-            val maxVerticalGap = (line.height * 4.5).toInt().coerceAtLeast(200)
-            var bestMatch: Triple<Int, Int, VehicleType>? = null // (fuzzyDist, spatialDist, vehicle)
+            val maxVerticalGap = (line.height * 4.5).toInt().coerceAtLeast(220)
+            var bestHit: Triple<Int, Int, VehicleHit>? = null // (distance, spatialDist, hit)
 
-            for (elem in elements) {
-                if (elem.lineIndex == lineIdx) continue
-                val dy = elem.centerY - line.centerY
-                val dx = abs(elem.centerX - line.centerX)
+            for (hit in vehicleHits) {
+                if (hit.element.lineIndex == lineIdx) continue
+                val dy = hit.element.centerY - line.centerY
+                val dx = abs(hit.element.centerX - line.centerX)
                 if (dy in -45..maxVerticalGap && dx <= 380) {
-                    val fuzzy = FuzzyMatcher.matchVehicle(elem.text)
-                    if (fuzzy != null) {
-                        val spatialDist = abs(dy) + dx / 2
-                        if (bestMatch == null ||
-                            fuzzy.distance < bestMatch.first ||
-                            (fuzzy.distance == bestMatch.first && spatialDist < bestMatch.second)
-                        ) {
-                            bestMatch = Triple(fuzzy.distance, spatialDist, fuzzy.value)
-                            winnerLineIndices.add(elem.lineIndex)
-                        }
+                    val spatialDist = abs(dy) + dx / 2
+                    val current = bestHit
+                    val isBetter = current == null ||
+                        hit.distance < current.first ||
+                        (hit.distance == current.first && hit.isCompound && !current.third.isCompound) ||
+                        (hit.distance == current.first && spatialDist < current.second)
+                    if (isBetter) {
+                        bestHit = Triple(hit.distance, spatialDist, hit)
                     }
                 }
             }
 
-            if (bestMatch != null) {
-                return bestMatch.third to winnerLineIndices
+            if (bestHit != null) {
+                winnerLineIndices.add(bestHit.third.element.lineIndex)
+                return bestHit.third.vehicle to winnerLineIndices
             }
         }
 
         return null to winnerLineIndices
     }
 
-    private fun detectVehicles(
-        elements: List<SpatialElement>,
-        lines: List<OcrLine>,
+    private fun selectTopVehicles(
+        allHits: List<VehicleHit>,
         excludedLineIndices: Set<Int>
     ): List<VehicleHit> {
-        val primary = collectVehicleHits(elements, lines, excludedLineIndices)
+        val primary = allHits.filter { it.element.lineIndex !in excludedLineIndices }
         val sortedPrimary = sortAndDedupeVehicles(primary)
         if (sortedPrimary.size >= 3) {
             return sortedPrimary.take(3)
         }
-        val fallback = collectVehicleHits(elements, lines, emptySet())
-        return sortAndDedupeVehicles(fallback).take(3)
-    }
-
-    private fun collectVehicleHits(
-        elements: List<SpatialElement>,
-        lines: List<OcrLine>,
-        excludedLineIndices: Set<Int>
-    ): List<VehicleHit> {
-        val hits = mutableListOf<VehicleHit>()
-        val consumedElements = mutableSetOf<Int>() // index into elements
-
-        // First scan adjacent pairs on the same line for compound vehicle names ("SPORTS CAR", "MONSTER TRUCK")
-        lines.forEachIndexed { lineIdx, _ ->
-            if (lineIdx in excludedLineIndices) return@forEachIndexed
-            val lineElemIndices = elements.indices.filter { elements[it].lineIndex == lineIdx }
-            var i = 0
-            while (i < lineElemIndices.size) {
-                val idxA = lineElemIndices[i]
-                if (i + 1 < lineElemIndices.size) {
-                    val idxB = lineElemIndices[i + 1]
-                    val combined = elements[idxA].text + elements[idxB].text
-                    val compoundFuzzy = FuzzyMatcher.matchVehicle(combined)
-                    if (compoundFuzzy != null &&
-                        compoundFuzzy.value in setOf(
-                            VehicleType.SPORT, VehicleType.STOCK, VehicleType.SUPER,
-                            VehicleType.MONSTER, VehicleType.MOTOR
-                        )
-                    ) {
-                        hits.add(
-                            VehicleHit(
-                                vehicle = compoundFuzzy.value,
-                                element = elements[idxA],
-                                distance = compoundFuzzy.distance,
-                                similarity = compoundFuzzy.similarity
-                            )
-                        )
-                        consumedElements.add(idxA)
-                        consumedElements.add(idxB)
-                        i += 2
-                        continue
-                    }
-                }
-                i++
-            }
-        }
-
-        // Then match remaining single elements spatially
-        elements.forEachIndexed { index, elem ->
-            if (index in consumedElements) return@forEachIndexed
-            if (elem.lineIndex in excludedLineIndices) return@forEachIndexed
-
-            val fuzzy = FuzzyMatcher.matchVehicle(elem.text) ?: return@forEachIndexed
-            hits.add(
-                VehicleHit(
-                    vehicle = fuzzy.value,
-                    element = elem,
-                    distance = fuzzy.distance,
-                    similarity = fuzzy.similarity
-                )
-            )
-        }
-
-        return hits
+        return sortAndDedupeVehicles(allHits).take(3)
     }
 
     private fun sortAndDedupeVehicles(hits: List<VehicleHit>): List<VehicleHit> {
-        // Group into horizontal rows (ROW_BUCKET_PX) then sort left-to-right so horizontal slots 1, 2, 3
-        // map deterministically to index 0, 1, 2.
         val sorted = hits.sortedWith(
             compareBy<VehicleHit>(
                 { it.element.centerY / ROW_BUCKET_PX },
@@ -549,6 +648,14 @@ class RaceOcrParser {
         private const val ROW_BUCKET_PX = 48
         private val WHITESPACE_REGEX = Regex("""\s+""")
         private val TOKEN_SPLIT_REGEX = Regex("""[\s:,\-|/]+""")
+
+        private val COMPOUND_SPECIFIC_VEHICLES = setOf(
+            VehicleType.STOCK,
+            VehicleType.SPORT,
+            VehicleType.SUPER,
+            VehicleType.MONSTER,
+            VehicleType.MOTOR
+        )
 
         private val COMBINED_TOKEN_DIGIT_REGEX =
             Regex("""^([A-Z0-9$!|@]{3,12})[-:#(\[]*([123])[)\]]*$""")

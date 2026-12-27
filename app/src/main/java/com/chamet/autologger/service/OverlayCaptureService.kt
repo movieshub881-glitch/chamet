@@ -17,6 +17,7 @@ import android.os.Build
 import android.os.IBinder
 import android.util.DisplayMetrics
 import android.util.Log
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.MotionEvent
@@ -32,6 +33,7 @@ import androidx.lifecycle.lifecycleScope
 import com.chamet.autologger.ChametAutoLoggerApp
 import com.chamet.autologger.R
 import com.chamet.autologger.ai.AiPredictionResult
+import com.chamet.autologger.data.local.LoggerPreferences
 import com.chamet.autologger.domain.model.AiBrainState
 import com.chamet.autologger.domain.model.TrackType
 import com.chamet.autologger.domain.model.VehicleType
@@ -75,6 +77,7 @@ class OverlayCaptureService : LifecycleService() {
     private var bubbleStatusDot: View? = null
     private var hudContainer: View? = null
     private var hudDragHandle: View? = null
+    private var resizeGripHandle: View? = null
     private var btnMinimize: ImageButton? = null
     private var btnCloseOverlay: ImageButton? = null
     private var txtBrainStats: TextView? = null
@@ -204,7 +207,7 @@ class OverlayCaptureService : LifecycleService() {
         if (screenCaptureController.isActive) {
             screenCaptureController.updateDisplayMetrics(metrics.width, metrics.height, metrics.densityDpi)
         }
-        clampOverlayPosition(metrics.width, metrics.height)
+        applyWindowDimensionsAndClamp(metrics)
     }
 
     override fun onDestroy() {
@@ -230,25 +233,29 @@ class OverlayCaptureService : LifecycleService() {
 
     private fun startForegroundCompatible(useMediaProjectionType: Boolean) {
         val notification = buildNotification()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            val fgsType = if (useMediaProjectionType) {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-            } else {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-            }
-            startForeground(NOTIFICATION_ID, notification, fgsType)
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            if (useMediaProjectionType) {
-                startForeground(
-                    NOTIFICATION_ID,
-                    notification,
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                val fgsType = if (useMediaProjectionType) {
                     ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
-                )
+                } else {
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                }
+                startForeground(NOTIFICATION_ID, notification, fgsType)
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                if (useMediaProjectionType) {
+                    startForeground(
+                        NOTIFICATION_ID,
+                        notification,
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+                    )
+                } else {
+                    startForeground(NOTIFICATION_ID, notification)
+                }
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
+        } catch (t: Throwable) {
+            Log.e(TAG_OCR, "startForeground failed", t)
         }
     }
 
@@ -307,43 +314,58 @@ class OverlayCaptureService : LifecycleService() {
     }
 
     private fun updateNotification() {
-        val nm = getSystemService(NotificationManager::class.java)
-        nm?.notify(NOTIFICATION_ID, buildNotification())
+        try {
+            val nm = getSystemService(NotificationManager::class.java)
+            nm?.notify(NOTIFICATION_ID, buildNotification())
+        } catch (_: Throwable) {
+        }
     }
 
     private fun initializeMediaProjection(resultCode: Int, data: Intent) {
-        val projectionManager =
-            getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        val projection = projectionManager.getMediaProjection(resultCode, data) ?: return
-        val metrics = getCurrentScreenMetrics()
+        try {
+            val projectionManager =
+                getSystemService(Context.MEDIA_PROJECTION_SERVICE) as? MediaProjectionManager
+                    ?: return
+            val projection = projectionManager.getMediaProjection(resultCode, data) ?: return
+            val metrics = getCurrentScreenMetrics()
 
-        screenCaptureController.start(
-            projection = projection,
-            width = metrics.width,
-            height = metrics.height,
-            densityDpi = metrics.densityDpi,
-            onProjectionStopped = {
-                lifecycleScope.launch(Dispatchers.Main) {
-                    autoCaptureJob?.cancel()
-                    app.preferences.autoCaptureEnabled = false
-                    OverlayStateBus.update {
-                        it.copy(
-                            hasMediaProjection = false,
-                            isAutoCaptureEnabled = false,
-                            statusMessage = "Screen capture stopped"
-                        )
+            screenCaptureController.start(
+                projection = projection,
+                width = metrics.width,
+                height = metrics.height,
+                densityDpi = metrics.densityDpi,
+                onProjectionStopped = {
+                    lifecycleScope.launch(Dispatchers.Main) {
+                        autoCaptureJob?.cancel()
+                        app.preferences.autoCaptureEnabled = false
+                        OverlayStateBus.update {
+                            it.copy(
+                                hasMediaProjection = false,
+                                isAutoCaptureEnabled = false,
+                                statusMessage = "Screen capture stopped"
+                            )
+                        }
+                        refreshOverlayUi()
+                        updateNotification()
                     }
-                    refreshOverlayUi()
-                    updateNotification()
                 }
-            }
-        )
-
-        OverlayStateBus.update {
-            it.copy(
-                hasMediaProjection = true,
-                statusMessage = "Ready — tap bubble or enable Auto 3s"
             )
+
+            OverlayStateBus.update {
+                it.copy(
+                    hasMediaProjection = true,
+                    statusMessage = "Ready — tap bubble or enable Auto 3s"
+                )
+            }
+        } catch (t: Throwable) {
+            Log.e(TAG_OCR, "Failed to initialize MediaProjection", t)
+            OverlayStateBus.update {
+                it.copy(
+                    hasMediaProjection = false,
+                    isAutoCaptureEnabled = false,
+                    statusMessage = "Projection unavailable — tap Capture to retry"
+                )
+            }
         }
         refreshOverlayUi()
         updateNotification()
@@ -364,7 +386,12 @@ class OverlayCaptureService : LifecycleService() {
                 )
             }
             refreshOverlayUi()
-            startActivity(MediaProjectionPermissionActivity.createIntent(this, triggerImmediateCapture = true))
+            try {
+                startActivity(
+                    MediaProjectionPermissionActivity.createIntent(this, triggerImmediateCapture = true)
+                )
+            } catch (_: Throwable) {
+            }
             return
         }
 
@@ -401,12 +428,15 @@ class OverlayCaptureService : LifecycleService() {
     private suspend fun performCaptureAndAnalyze(isAutoCapture: Boolean) {
         if (!screenCaptureController.isActive) {
             if (!isAutoCapture) {
-                startActivity(
-                    MediaProjectionPermissionActivity.createIntent(
-                        context = this,
-                        triggerImmediateCapture = true
+                try {
+                    startActivity(
+                        MediaProjectionPermissionActivity.createIntent(
+                            context = this,
+                            triggerImmediateCapture = true
+                        )
                     )
-                )
+                } catch (_: Throwable) {
+                }
             }
             return
         }
@@ -418,8 +448,6 @@ class OverlayCaptureService : LifecycleService() {
             refreshOverlayUi()
 
             try {
-                // On manual tap, run a fast 2-frame burst (~120ms apart) so 2-frame consensus
-                // confirms stable readings immediately in one tap without requiring 2 user taps.
                 val framesToScan = if (isAutoCapture) 1 else 2
                 var lastUpdate: SessionFrameUpdate? = null
 
@@ -464,8 +492,14 @@ class OverlayCaptureService : LifecycleService() {
                 lastUpdate?.let { update ->
                     val timeStr = RaceSessionTracker.formatTimestamp(System.currentTimeMillis())
                     applySessionUpdate(update, timeStr)
+                } ?: run {
+                    OverlayStateBus.update {
+                        it.copy(isScanning = false, statusMessage = "Capture skipped")
+                    }
+                    refreshOverlayUi()
                 }
             } catch (t: Throwable) {
+                Log.e(TAG_OCR, "Capture pipeline error", t)
                 OverlayStateBus.update {
                     it.copy(
                         isScanning = false,
@@ -492,14 +526,12 @@ class OverlayCaptureService : LifecycleService() {
                 )
             }
 
-            // Immediately recycle raw captured bitmap once preprocessed copy exists
             if (!rawBitmap.isRecycled) {
                 rawBitmap.recycle()
             }
 
             val document = textScanner.recognizeDocument(processedBitmap)
 
-            // Immediately recycle preprocessed bitmap before parsing & DB work
             if (!processedBitmap.isRecycled) {
                 processedBitmap.recycle()
             }
@@ -678,15 +710,19 @@ class OverlayCaptureService : LifecycleService() {
         }
 
         bindOverlayViews(view)
-        attachDragAndClickListeners(view, params)
+        attachDragResizeAndClickListeners(view, params)
 
-        overlayView = view
-        layoutParams = params
-        windowManager.addView(view, params)
-
-        val metrics = getCurrentScreenMetrics()
-        clampOverlayPosition(metrics.width, metrics.height)
-        refreshOverlayUi()
+        try {
+            windowManager.addView(view, params)
+            overlayView = view
+            layoutParams = params
+            applyWindowDimensionsAndClamp(getCurrentScreenMetrics())
+            refreshOverlayUi()
+        } catch (t: Throwable) {
+            Log.e(TAG_OCR, "Failed to add overlay view", t)
+            overlayView = null
+            layoutParams = null
+        }
     }
 
     private fun bindOverlayViews(view: View) {
@@ -695,6 +731,7 @@ class OverlayCaptureService : LifecycleService() {
         bubbleStatusDot = view.findViewById(R.id.viewBubbleStatusDot)
         hudContainer = view.findViewById(R.id.hudContainer)
         hudDragHandle = view.findViewById(R.id.hudDragHandle)
+        resizeGripHandle = view.findViewById(R.id.resizeGripHandle)
         btnMinimize = view.findViewById(R.id.btnOverlayMinimize)
         btnCloseOverlay = view.findViewById(R.id.btnOverlayClose)
         txtBrainStats = view.findViewById(R.id.txtOverlayBrainStats)
@@ -742,18 +779,21 @@ class OverlayCaptureService : LifecycleService() {
         switchAutoCapture = view.findViewById(R.id.switchOverlayAuto)
         switchDebugOcr = view.findViewById(R.id.switchOverlayDebug)
 
-        btnMinimize?.setOnClickListener { setExpandedState(false) }
+        btnMinimize?.setOnClickListener { setExpandedState(false, snapToEdge = true) }
         btnCloseOverlay?.setOnClickListener { stopSelf() }
         btnCaptureNow?.setOnClickListener {
             lifecycleScope.launch { performCaptureAndAnalyze(isAutoCapture = false) }
         }
         btnOpenHistory?.setOnClickListener {
-            val intent = Intent(this, MainActivity::class.java).apply {
-                putExtra(MainActivity.EXTRA_OPEN_TAB, MainActivity.TAB_HISTORY)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            try {
+                val intent = Intent(this, MainActivity::class.java).apply {
+                    putExtra(MainActivity.EXTRA_OPEN_TAB, MainActivity.TAB_HISTORY)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                }
+                startActivity(intent)
+            } catch (_: Throwable) {
             }
-            startActivity(intent)
-            setExpandedState(false)
+            setExpandedState(false, snapToEdge = true)
         }
 
         switchAutoCapture?.setOnCheckedChangeListener { _, isChecked ->
@@ -779,10 +819,10 @@ class OverlayCaptureService : LifecycleService() {
     }
 
     @SuppressLint("ClickableViewAccessibility")
-    private fun attachDragAndClickListeners(root: View, params: WindowManager.LayoutParams) {
+    private fun attachDragResizeAndClickListeners(root: View, params: WindowManager.LayoutParams) {
         val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
 
-        val makeDragListener = { isBubbleTapTarget: Boolean ->
+        val makeMoveListener = { isBubbleTapTarget: Boolean ->
             var initialX = 0
             var initialY = 0
             var initialTouchX = 0f
@@ -807,14 +847,14 @@ class OverlayCaptureService : LifecycleService() {
                             isDragging = true
                         }
                         if (isDragging) {
-                            params.x = initialX + dx
-                            params.y = initialY + dy
                             val metrics = getCurrentScreenMetrics()
-                            val maxW = (metrics.width - root.width).coerceAtLeast(0)
-                            val maxH = (metrics.height - root.height).coerceAtLeast(0)
-                            params.x = params.x.coerceIn(0, maxW)
-                            params.y = params.y.coerceIn(0, maxH)
-                            windowManager.updateViewLayout(root, params)
+                            val activeW = effectiveOverlayWidth(root, params)
+                            val activeH = effectiveOverlayHeight(root, params)
+                            val maxX = (metrics.width - activeW).coerceAtLeast(0)
+                            val maxY = (metrics.height - activeH).coerceAtLeast(0)
+                            params.x = (initialX + dx).coerceIn(0, maxX)
+                            params.y = (initialY + dy).coerceIn(0, maxY)
+                            safeUpdateViewLayout(root, params)
                         }
                         true
                     }
@@ -824,7 +864,7 @@ class OverlayCaptureService : LifecycleService() {
                             app.preferences.overlayX = params.x
                             app.preferences.overlayY = params.y
                         } else if (isBubbleTapTarget) {
-                            setExpandedState(true)
+                            setExpandedState(true, snapToEdge = false)
                             lifecycleScope.launch {
                                 performCaptureAndAnalyze(isAutoCapture = false)
                             }
@@ -837,17 +877,114 @@ class OverlayCaptureService : LifecycleService() {
             }
         }
 
-        bubbleContainer?.setOnTouchListener(makeDragListener(true))
-        hudDragHandle?.setOnTouchListener(makeDragListener(false))
+        bubbleContainer?.setOnTouchListener(makeMoveListener(true))
+        hudDragHandle?.setOnTouchListener(makeMoveListener(false))
+
+        // Drag-to-resize corner grip handle
+        var startWidth = 0
+        var startHeight = 0
+        var resizeStartX = 0f
+        var resizeStartY = 0f
+
+        resizeGripHandle?.setOnTouchListener { _, event ->
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    val metrics = getCurrentScreenMetrics()
+                    val bounds = computeResizeBounds(metrics)
+                    startWidth = if (params.width > 0) params.width else {
+                        root.width.takeIf { it > 0 } ?: bounds.defaultW
+                    }
+                    startHeight = if (params.height > 0) params.height else {
+                        root.height.takeIf { it > 0 } ?: bounds.defaultH
+                    }
+                    resizeStartX = event.rawX
+                    resizeStartY = event.rawY
+                    true
+                }
+
+                MotionEvent.ACTION_MOVE -> {
+                    val metrics = getCurrentScreenMetrics()
+                    val bounds = computeResizeBounds(metrics)
+                    val dx = (event.rawX - resizeStartX).toInt()
+                    val dy = (event.rawY - resizeStartY).toInt()
+
+                    val maxAvailW = minOf(bounds.maxW, (metrics.width - params.x).coerceAtLeast(bounds.minW))
+                    val maxAvailH = minOf(bounds.maxH, (metrics.height - params.y).coerceAtLeast(bounds.minH))
+
+                    params.width = (startWidth + dx).coerceIn(bounds.minW, maxAvailW.coerceAtLeast(bounds.minW))
+                    params.height = (startHeight + dy).coerceIn(bounds.minH, maxAvailH.coerceAtLeast(bounds.minH))
+                    safeUpdateViewLayout(root, params)
+                    true
+                }
+
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (params.width > 0 && params.height > 0) {
+                        app.preferences.overlayWidthPx = params.width
+                        app.preferences.overlayHeightPx = params.height
+                    }
+                    true
+                }
+
+                else -> false
+            }
+        }
     }
 
-    private fun setExpandedState(expanded: Boolean) {
+    private fun setExpandedState(expanded: Boolean, snapToEdge: Boolean) {
         isExpanded = expanded
         bubbleContainer?.visibility = if (expanded) View.GONE else View.VISIBLE
         hudContainer?.visibility = if (expanded) View.VISIBLE else View.GONE
-        overlayView?.post {
-            val metrics = getCurrentScreenMetrics()
-            clampOverlayPosition(metrics.width, metrics.height)
+
+        val metrics = getCurrentScreenMetrics()
+        if (!expanded && snapToEdge) {
+            val params = layoutParams
+            if (params != null) {
+                val bubbleSize = dpToPx(62)
+                val edgeMargin = dpToPx(8)
+                val centerX = params.x + bubbleSize / 2
+                params.x = if (centerX < metrics.width / 2) {
+                    edgeMargin
+                } else {
+                    (metrics.width - bubbleSize - edgeMargin).coerceAtLeast(0)
+                }
+                app.preferences.overlayX = params.x
+            }
+        }
+        applyWindowDimensionsAndClamp(metrics)
+    }
+
+    private fun applyWindowDimensionsAndClamp(metrics: ScreenMetrics) {
+        val view = overlayView ?: return
+        val params = layoutParams ?: return
+
+        if (isExpanded) {
+            val bounds = computeResizeBounds(metrics)
+            val savedW = app.preferences.overlayWidthPx
+            val savedH = app.preferences.overlayHeightPx
+            val targetW = if (savedW != LoggerPreferences.UNSET_DIMEN) savedW else bounds.defaultW
+            val targetH = if (savedH != LoggerPreferences.UNSET_DIMEN) savedH else bounds.defaultH
+
+            params.width = targetW.coerceIn(bounds.minW, bounds.maxW)
+            params.height = targetH.coerceIn(bounds.minH, bounds.maxH)
+            params.x = params.x.coerceIn(0, (metrics.width - params.width).coerceAtLeast(0))
+            params.y = params.y.coerceIn(0, (metrics.height - params.height).coerceAtLeast(0))
+        } else {
+            params.width = WindowManager.LayoutParams.WRAP_CONTENT
+            params.height = WindowManager.LayoutParams.WRAP_CONTENT
+            val bubbleSize = dpToPx(64)
+            params.x = params.x.coerceIn(0, (metrics.width - bubbleSize).coerceAtLeast(0))
+            params.y = params.y.coerceIn(0, (metrics.height - bubbleSize).coerceAtLeast(0))
+        }
+
+        safeUpdateViewLayout(view, params)
+    }
+
+    private fun safeUpdateViewLayout(view: View, params: WindowManager.LayoutParams) {
+        if (!view.isAttachedToWindow) return
+        try {
+            windowManager.updateViewLayout(view, params)
+        } catch (t: Throwable) {
+            Log.w(TAG_OCR, "updateViewLayout ignored safely: ${t.message}")
         }
     }
 
@@ -977,23 +1114,12 @@ class OverlayCaptureService : LifecycleService() {
         }
     }
 
-    private fun clampOverlayPosition(screenWidth: Int, screenHeight: Int) {
-        val view = overlayView ?: return
-        val params = layoutParams ?: return
-        val viewW = view.width.takeIf { it > 0 } ?: 160
-        val viewH = view.height.takeIf { it > 0 } ?: 160
-        params.x = params.x.coerceIn(0, (screenWidth - viewW).coerceAtLeast(0))
-        params.y = params.y.coerceIn(0, (screenHeight - viewH).coerceAtLeast(0))
-        try {
-            windowManager.updateViewLayout(view, params)
-        } catch (_: Throwable) {
-        }
-    }
-
     private fun removeOverlayView() {
         overlayView?.let { view ->
             try {
-                windowManager.removeView(view)
+                if (view.isAttachedToWindow) {
+                    windowManager.removeView(view)
+                }
             } catch (_: Throwable) {
             }
         }
@@ -1011,22 +1137,78 @@ class OverlayCaptureService : LifecycleService() {
         }
     }
 
+    private fun effectiveOverlayWidth(root: View, params: WindowManager.LayoutParams): Int {
+        return when {
+            params.width > 0 -> params.width
+            root.width > 0 -> root.width
+            else -> dpToPx(64)
+        }
+    }
+
+    private fun effectiveOverlayHeight(root: View, params: WindowManager.LayoutParams): Int {
+        return when {
+            params.height > 0 -> params.height
+            root.height > 0 -> root.height
+            else -> dpToPx(64)
+        }
+    }
+
+    private data class ResizeBounds(
+        val minW: Int,
+        val maxW: Int,
+        val minH: Int,
+        val maxH: Int,
+        val defaultW: Int,
+        val defaultH: Int
+    )
+
+    private fun computeResizeBounds(metrics: ScreenMetrics): ResizeBounds {
+        val minW = dpToPx(236).coerceAtMost((metrics.width - dpToPx(16)).coerceAtLeast(180))
+        val maxW = dpToPx(460).coerceAtMost((metrics.width - dpToPx(12)).coerceAtLeast(minW))
+        val minH = dpToPx(260).coerceAtMost((metrics.height - dpToPx(32)).coerceAtLeast(200))
+        val maxH = dpToPx(680).coerceAtMost((metrics.height - dpToPx(32)).coerceAtLeast(minH))
+        val defaultW = dpToPx(312).coerceIn(minW, maxW)
+        val defaultH = dpToPx(430).coerceIn(minH, maxH)
+        return ResizeBounds(minW, maxW, minH, maxH, defaultW, defaultH)
+    }
+
+    private fun dpToPx(dp: Int): Int {
+        return TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_DIP,
+            dp.toFloat(),
+            resources.displayMetrics
+        ).toInt()
+    }
+
     private data class ScreenMetrics(val width: Int, val height: Int, val densityDpi: Int)
 
     private fun getCurrentScreenMetrics(): ScreenMetrics {
         val density = resources.configuration.densityDpi.takeIf { it > 0 }
             ?: resources.displayMetrics.densityDpi
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val bounds = windowManager.currentWindowMetrics.bounds
-            ScreenMetrics(bounds.width(), bounds.height(), density)
-        } else {
-            val size = Point()
-            val dm = DisplayMetrics()
-            @Suppress("DEPRECATION")
-            windowManager.defaultDisplay.getRealSize(size)
-            @Suppress("DEPRECATION")
-            windowManager.defaultDisplay.getRealMetrics(dm)
-            ScreenMetrics(size.x, size.y, dm.densityDpi)
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val bounds = windowManager.currentWindowMetrics.bounds
+                ScreenMetrics(
+                    bounds.width().coerceAtLeast(320),
+                    bounds.height().coerceAtLeast(320),
+                    density
+                )
+            } else {
+                val size = Point()
+                val dm = DisplayMetrics()
+                @Suppress("DEPRECATION")
+                windowManager.defaultDisplay.getRealSize(size)
+                @Suppress("DEPRECATION")
+                windowManager.defaultDisplay.getRealMetrics(dm)
+                ScreenMetrics(
+                    size.x.coerceAtLeast(320),
+                    size.y.coerceAtLeast(320),
+                    dm.densityDpi
+                )
+            }
+        } catch (_: Throwable) {
+            val dm = resources.displayMetrics
+            ScreenMetrics(dm.widthPixels.coerceAtLeast(320), dm.heightPixels.coerceAtLeast(320), density)
         }
     }
 

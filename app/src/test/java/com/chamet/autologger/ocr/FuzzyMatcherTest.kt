@@ -23,12 +23,17 @@ class FuzzyMatcherTest {
     }
 
     @Test
-    fun `matches noisy vehicle OCR typos cleanly`() {
+    fun `matches noisy vehicle OCR typos cleanly and prioritizes STOCK over CAR`() {
+        assertEquals(VehicleType.STOCK, FuzzyMatcher.matchVehicle("STOCK CAR")?.value)
+        assertEquals(VehicleType.STOCK, FuzzyMatcher.matchVehicle("ST0CK CAR")?.value)
+        assertEquals(VehicleType.STOCK, FuzzyMatcher.matchVehicle("STOCKCAR")?.value)
+        assertEquals(VehicleType.STOCK, FuzzyMatcher.matchVehicle("ST0CK")?.value)
+        assertEquals(VehicleType.SPORT, FuzzyMatcher.matchVehicle("SPORTS CAR")?.value)
+        assertEquals(VehicleType.SUPER, FuzzyMatcher.matchVehicle("SUPER CAR")?.value)
         assertEquals(VehicleType.MONSTER, FuzzyMatcher.matchVehicle("M0NSTER")?.value)
         assertEquals(VehicleType.MONSTER, FuzzyMatcher.matchVehicle("MON5T3R")?.value)
         assertEquals(VehicleType.SUPER, FuzzyMatcher.matchVehicle("5UPER")?.value)
         assertEquals(VehicleType.SPORT, FuzzyMatcher.matchVehicle("5PORT")?.value)
-        assertEquals(VehicleType.STOCK, FuzzyMatcher.matchVehicle("ST0CK")?.value)
         assertEquals(VehicleType.MOTOR, FuzzyMatcher.matchVehicle("M0T0R")?.value)
         assertEquals(VehicleType.ORV, FuzzyMatcher.matchVehicle("0RV")?.value)
         assertEquals(VehicleType.SUV, FuzzyMatcher.matchVehicle("5UV")?.value)
@@ -37,11 +42,22 @@ class FuzzyMatcherTest {
     }
 
     @Test
-    fun `rejects common English stop words and unrelated UI labels`() {
+    fun `extractPrioritizedVehicles prevents STOCK CAR or SPORTS CAR from leaking CAR`() {
+        val spans = FuzzyMatcher.extractPrioritizedVehicles("1ST STOCK CAR  2ND SPORTS CAR  3RD CAR")
+        assertEquals(listOf(VehicleType.STOCK, VehicleType.SPORT, VehicleType.CAR), spans.map { it.value })
+
+        val singleStockCar = FuzzyMatcher.extractPrioritizedVehicles("WINNER: ST0CK CAR!")
+        assertEquals(listOf(VehicleType.STOCK), singleStockCar.map { it.value })
+    }
+
+    @Test
+    fun `rejects common English stop words and substring track collisions`() {
         listOf("SPOT", "TOP", "LOT", "LESS", "BEST", "CHAT", "STAR", "LIGHT", "FIRST", "GAME", "LIVE")
             .forEach { word ->
                 assertNull("Track should ignore $word", FuzzyMatcher.matchTrack(word))
                 assertNull("Vehicle should ignore $word", FuzzyMatcher.matchVehicle(word))
             }
+
+        assertNull(FuzzyMatcher.extractPrioritizedTrack("HIGHLIGHT EXPORT SPORT"))
     }
 }

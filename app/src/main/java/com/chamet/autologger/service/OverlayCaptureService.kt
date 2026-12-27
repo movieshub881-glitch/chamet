@@ -484,6 +484,10 @@ class OverlayCaptureService : LifecycleService() {
                     )
                     lastUpdate = update
 
+                    if (update.status == FrameStatus.ROUND_LOGGED) {
+                        break
+                    }
+
                     if (pass < framesToScan) {
                         delay(110L)
                     }

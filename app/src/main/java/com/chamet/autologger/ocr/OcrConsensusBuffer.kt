@@ -48,10 +48,13 @@ class OcrConsensusBuffer(
     private var lineupStreak: Int = 0
     private var confirmedLineup: List<VehicleType> = emptyList()
 
+    fun getPendingTrack(): TrackType? = candidateTrack
+    fun getPendingSlot(): Int? = candidateSlot
+    fun getPendingLineup(): List<VehicleType> = candidateLineup
+
     fun submit(frame: ParsedOcrFrame, bypassDebounce: Boolean = false): ConsensusSnapshot {
         val threshold = if (bypassDebounce) 1 else requiredConsecutiveFrames
 
-        // Track voting
         val incomingTrack = frame.trackType
         if (incomingTrack != null) {
             if (incomingTrack == candidateTrack) {
@@ -65,7 +68,6 @@ class OcrConsensusBuffer(
             }
         }
 
-        // Slot voting
         val incomingSlot = frame.trackSlot?.takeIf { it in 1..3 }
         if (incomingSlot != null) {
             if (incomingSlot == candidateSlot) {
@@ -79,7 +81,6 @@ class OcrConsensusBuffer(
             }
         }
 
-        // 3-Vehicle lineup voting (order-preserving across horizontal slots 1, 2, 3)
         val incomingLineup = frame.vehicles
         if (incomingLineup.size == 3) {
             if (incomingLineup == candidateLineup) {

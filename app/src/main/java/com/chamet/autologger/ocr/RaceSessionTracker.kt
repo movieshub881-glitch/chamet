@@ -83,6 +83,28 @@ class RaceSessionTracker(
             currentLineup = consensus.confirmedLineup
         }
 
+        // If a race-end frame itself sees all 3 cars AND a matching winner, promote that fresh
+        // lineup immediately (handles quick back-to-back races where pre-race didn't hit 2/2 frames)
+        if (frame.winner != null && frame.vehicles.size == 3 && frame.winner in frame.vehicles) {
+            if (currentLineup.toSet() != frame.vehicles.toSet()) {
+                currentLineup = frame.vehicles
+                lastLoggedSignature = null
+            }
+            if (frame.trackType != null) currentTrack = frame.trackType
+            if (frame.trackSlot != null && frame.trackSlot in 1..3) currentSlot = frame.trackSlot
+        } else if (frame.winner != null &&
+            currentLineup.size == 3 &&
+            frame.winner !in currentLineup
+        ) {
+            val pendingLineup = consensusBuffer.getPendingLineup()
+            if (pendingLineup.size == 3 && frame.winner in pendingLineup) {
+                currentLineup = pendingLineup
+                consensusBuffer.getPendingTrack()?.let { currentTrack = it }
+                consensusBuffer.getPendingSlot()?.let { currentSlot = it }
+                lastLoggedSignature = null
+            }
+        }
+
         // Cross-validate detected winner against known 3-car lineup so stray UI text cannot override
         val validatedWinner = frame.winner?.let { candidateWinner ->
             if (currentLineup.size == 3 && candidateWinner !in currentLineup) {
@@ -102,7 +124,7 @@ class RaceSessionTracker(
         val lineup = currentLineup
         val consensusLabel = buildConsensusInfo(consensus)
 
-        val prediction = if (track != null && lineup.size == 3) {
+        var prediction = if (track != null && lineup.size == 3) {
             aiEngine.predict(
                 trackType = track,
                 trackSlot = slot ?: 1,
@@ -165,13 +187,18 @@ class RaceSessionTracker(
             }
         }
 
-        // Winner detected: require complete Track + Slot + 3 Vehicles
-        if (track == null || slot == null || slot !in 1..3 || lineup.size != 3) {
+        val resolvedTrack = track ?: consensusBuffer.getPendingTrack() ?: frame.trackType
+        val resolvedSlot = (slot ?: consensusBuffer.getPendingSlot() ?: frame.trackSlot)
+            ?.takeIf { it in 1..3 } ?: 1
+
+        // Winner detected: require Track and 3-car Lineup; if Slot was obscured by the win/loss modal,
+        // fall back cleanly to slot 1 so the completed round still logs instead of being dropped.
+        if (resolvedTrack == null || lineup.size != 3) {
             return SessionFrameUpdate(
                 status = FrameStatus.WAITING_FOR_MISSING_FIELDS,
-                statusMessage = buildMissingHint(track, slot, lineup, validatedWinner),
-                activeTrack = track,
-                activeSlot = slot,
+                statusMessage = buildMissingHint(resolvedTrack, slot ?: frame.trackSlot, lineup, validatedWinner),
+                activeTrack = resolvedTrack,
+                activeSlot = slot ?: frame.trackSlot,
                 activeLineup = lineup,
                 detectedWinner = validatedWinner,
                 prediction = prediction,
@@ -184,9 +211,19 @@ class RaceSessionTracker(
             )
         }
 
+        if (prediction == null) {
+            prediction = aiEngine.predict(
+                trackType = resolvedTrack,
+                trackSlot = resolvedSlot,
+                candidates = lineup,
+                history = history,
+                brainState = brainState
+            ).also { lastPrediction = it }
+        }
+
         return commitRoundAndLearn(
-            track = track,
-            slot = slot,
+            track = resolvedTrack,
+            slot = resolvedSlot,
             lineup = lineup,
             winner = validatedWinner,
             prediction = prediction,

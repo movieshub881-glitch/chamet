@@ -11,7 +11,7 @@ object BitmapPreprocessor {
     /**
      * Crops away system status bar (top) and navigation bar (bottom) regions, scales very large
      * screenshots to a safe in-memory ceiling, and applies optional subtle contrast enhancement
-     * to improve OCR accuracy on stylized game fonts.
+     * without blowing out colored/glowing game outcome banners ("YOU WIN" / "YOU LOSE").
      *
      * Note: The caller owns recycling both input and output bitmaps. Zero files touch disk.
      */
@@ -23,8 +23,8 @@ object BitmapPreprocessor {
         val srcW = source.width.coerceAtLeast(1)
         val srcH = source.height.coerceAtLeast(1)
 
-        val topCrop = if (cropSystemBars && srcH >= 400) (srcH * 0.035f).toInt() else 0
-        val bottomCrop = if (cropSystemBars && srcH >= 400) (srcH * 0.055f).toInt() else 0
+        val topCrop = if (cropSystemBars && srcH >= 400) (srcH * 0.03f).toInt() else 0
+        val bottomCrop = if (cropSystemBars && srcH >= 400) (srcH * 0.05f).toInt() else 0
         val cropHeight = (srcH - topCrop - bottomCrop).coerceAtLeast(1)
 
         val cropped = if (topCrop > 0 || bottomCrop > 0) {
@@ -53,8 +53,8 @@ object BitmapPreprocessor {
 
         val enhanced = Bitmap.createBitmap(scaled.width, scaled.height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(enhanced)
-        val contrast = 1.24f
-        val brightness = -14f
+        val contrast = 1.14f
+        val brightness = -8f
         val matrix = ColorMatrix(
             floatArrayOf(
                 contrast, 0f, 0f, 0f, brightness,

@@ -11,39 +11,28 @@ class RaceOcrParserTest {
     private val parser = RaceOcrParser()
 
     @Test
-    fun `detects winning vehicle when YOU WIN and reward amounts appear right underneath`() {
+    fun `detects winning vehicle when YOU WIN CLAIM and BET appear on screen`() {
         val doc = OcrDocument(
             frameWidth = 1080,
             frameHeight = 1920,
             blocks = listOf(
+                OcrBlock(
+                    text = "CLAIM",
+                    left = 860, top = 160, right = 1020, bottom = 210,
+                    lines = listOf(OcrLine("CLAIM", 860, 160, 1020, 210))
+                ),
                 OcrBlock(
                     text = "HIGH 2",
                     left = 380, top = 120, right = 680, bottom = 170,
                     lines = listOf(OcrLine("HIGH 2", 380, 120, 680, 170))
                 ),
                 OcrBlock(
-                    text = "STOCK CAR\nYOU WIN\n+1,500 CLAIM",
-                    left = 260, top = 520, right = 820, bottom = 740,
+                    text = "STOCK CAR\nYOU WIN\nBET 100 +1,500",
+                    left = 260, top = 520, right = 820, bottom = 760,
                     lines = listOf(
                         OcrLine("STOCK CAR", 320, 520, 740, 575),
                         OcrLine("YOU WIN", 360, 605, 700, 655),
-                        OcrLine("+1,500 CLAIM", 340, 680, 730, 730)
-                    )
-                ),
-                OcrBlock(
-                    text = "MOTOR  STOCK CAR  ATV",
-                    left = 80, top = 1380, right = 980, bottom = 1440,
-                    lines = listOf(
-                        OcrLine(
-                            text = "MOTOR STOCK CAR ATV",
-                            left = 80, top = 1380, right = 980, bottom = 1440,
-                            elements = listOf(
-                                OcrElement("MOTOR", 80, 1380, 250, 1440),
-                                OcrElement("STOCK", 390, 1380, 540, 1440),
-                                OcrElement("CAR", 550, 1380, 650, 1440),
-                                OcrElement("ATV", 820, 1380, 960, 1440)
-                            )
-                        )
+                        OcrLine("BET 100 +1,500", 300, 685, 780, 735)
                     )
                 )
             )
@@ -60,7 +49,7 @@ class RaceOcrParserTest {
     }
 
     @Test
-    fun `detects winning vehicle when YOU LOSE appears underneath and ignores MY BET line`() {
+    fun `detects winning vehicle when stylized VOU WIN or Y0U L05E appears underneath with tall card`() {
         val doc = OcrDocument(
             frameWidth = 1080,
             frameHeight = 1920,
@@ -72,21 +61,21 @@ class RaceOcrParserTest {
                 ),
                 OcrBlock(
                     text = "SPORT",
-                    left = 380, top = 510, right = 680, bottom = 565,
-                    lines = listOf(OcrLine("SPORT", 380, 510, 680, 565))
+                    left = 380, top = 460, right = 680, bottom = 515,
+                    lines = listOf(OcrLine("SPORT", 380, 460, 680, 515))
                 ),
                 OcrBlock(
-                    text = "YOU LOSE\nTRY AGAIN",
-                    left = 340, top = 600, right = 720, bottom = 720,
+                    text = "Y0U L05E\nTRY AGAIN",
+                    left = 340, top = 960, right = 720, bottom = 1080,
                     lines = listOf(
-                        OcrLine("YOU LOSE", 360, 600, 700, 650),
-                        OcrLine("TRY AGAIN", 350, 665, 710, 715)
+                        OcrLine("Y0U L05E", 360, 960, 700, 1010),
+                        OcrLine("TRY AGAIN", 350, 1025, 710, 1075)
                     )
                 ),
                 OcrBlock(
                     text = "MY BET: ORV 200",
-                    left = 260, top = 1120, right = 820, bottom = 1180,
-                    lines = listOf(OcrLine("MY BET: ORV 200", 260, 1120, 820, 1180))
+                    left = 260, top = 1140, right = 820, bottom = 1190,
+                    lines = listOf(OcrLine("MY BET: ORV 200", 260, 1140, 820, 1190))
                 )
             )
         )
@@ -99,6 +88,16 @@ class RaceOcrParserTest {
         assertEquals(TrackType.DIRT, result.trackType)
         assertEquals(3, result.trackSlot)
         assertEquals(VehicleType.SPORT, result.winner)
+    }
+
+    @Test
+    fun `handles single-line mixed BET and YOU WIN with vehicle cleanly`() {
+        val line = OcrLine("STOCK CAR BET 100 YOU WIN +300", 120, 600, 920, 660)
+        val result = parser.parse(
+            lines = listOf(OcrLine("EXP 1", 120, 120, 320, 160), line),
+            knownLineup = listOf(VehicleType.STOCK, VehicleType.SUV, VehicleType.CAR)
+        )
+        assertEquals(VehicleType.STOCK, result.winner)
     }
 
     @Test

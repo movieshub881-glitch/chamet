@@ -160,4 +160,47 @@ class RaceSessionTrackerTest {
         assertEquals(1, quickSaved.updatedBrainState?.evaluatedCount)
         assertEquals(0, quickSaved.updatedBrainState?.correctCount)
     }
+
+    @Test
+    fun `back-to-back race with 1 pre-race frame promotes pending lineup when YOU LOSE winner arrives`() {
+        val tracker = RaceSessionTracker()
+        val brain = AiBrainState()
+
+        // Race 1 confirmed
+        val race1Pre = ParsedOcrFrame(
+            trackType = TrackType.HIGH,
+            trackSlot = 2,
+            vehicles = listOf(VehicleType.MOTOR, VehicleType.SPORT, VehicleType.MONSTER),
+            winner = null,
+            rawText = "HIGH 2"
+        )
+        tracker.processFrame(race1Pre, emptyList(), brain, isAutoCapture = true, nowMillis = 10_000L)
+        tracker.processFrame(race1Pre, emptyList(), brain, isAutoCapture = true, nowMillis = 13_000L)
+
+        // Race 2 only gets 1 pre-race frame (stays 1/2 pending in consensus buffer)
+        val race2SinglePre = ParsedOcrFrame(
+            trackType = TrackType.BUMPY,
+            trackSlot = 1,
+            vehicles = listOf(VehicleType.ATV, VehicleType.ORV, VehicleType.STOCK),
+            winner = null,
+            rawText = "BUMPY 1"
+        )
+        tracker.processFrame(race2SinglePre, emptyList(), brain, isAutoCapture = true, nowMillis = 20_000L)
+
+        // Race 2 ends with modal covering track/slot/other cars, showing STOCK + YOU LOSE
+        val race2Win = ParsedOcrFrame(
+            trackType = null,
+            trackSlot = null,
+            vehicles = emptyList(),
+            winner = VehicleType.STOCK,
+            rawText = "STOCK CAR\nYOU LOSE"
+        )
+        val res = tracker.processFrame(race2Win, emptyList(), brain, isAutoCapture = true, nowMillis = 26_000L)
+
+        assertEquals(FrameStatus.ROUND_LOGGED, res.status)
+        assertNotNull(res.loggedRound)
+        assertEquals(TrackType.BUMPY, res.loggedRound?.trackType)
+        assertEquals(1, res.loggedRound?.trackSlot)
+        assertEquals(VehicleType.STOCK, res.loggedRound?.winner)
+    }
 }

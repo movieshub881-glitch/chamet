@@ -15,10 +15,12 @@
     <string name="btn_stop_overlay">Stop Floating Overlay</string>
     <string name="btn_grant_overlay">Grant Overlay Permission</string>
     <string name="btn_capture_now">Capture Screen Now</string>
-    <string name="btn_copy_all">Copy All</string>
-    <string name="btn_clear_all">Clear All</string>
+    <string name="btn_copy_all_text">Copy All as Text</string>
+    <string name="btn_reset_ai_data">Reset AI Brain &amp; Data</string>
 
     <string name="auto_capture_label">Auto-Capture Every 3 Seconds</string>
+    <string name="debug_ocr_label">Show OCR Raw vs Matched Debug Overlay</string>
+    <string name="contrast_preprocess_label">Enhance Contrast &amp; Crop System Bars for OCR</string>
     <string name="empty_history_title">No Race Rounds Logged Yet</string>
-    <string name="empty_history_subtitle">Start the floating overlay over your game and tap the bubble or enable Auto 3s capture to record finished races automatically.</string>
+    <string name="empty_history_subtitle">Start the floating overlay over your game and tap the bubble, enable Auto 3s, or tap Quick-Save Winner buttons to log races and train the AI brain.</string>
 </resources>

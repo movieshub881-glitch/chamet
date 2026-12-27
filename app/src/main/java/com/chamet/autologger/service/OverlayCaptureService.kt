@@ -3,17 +3,20 @@ package com.chamet.autologger.service
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.Notification
+import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.PixelFormat
 import android.graphics.Point
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.IBinder
 import android.util.DisplayMetrics
+import android.util.Log
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.MotionEvent
@@ -21,7 +24,6 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.widget.ImageButton
-import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
@@ -30,6 +32,10 @@ import androidx.lifecycle.lifecycleScope
 import com.chamet.autologger.ChametAutoLoggerApp
 import com.chamet.autologger.R
 import com.chamet.autologger.ai.AiPredictionResult
+import com.chamet.autologger.domain.model.AiBrainState
+import com.chamet.autologger.domain.model.TrackType
+import com.chamet.autologger.domain.model.VehicleType
+import com.chamet.autologger.ocr.BitmapPreprocessor
 import com.chamet.autologger.ocr.FrameStatus
 import com.chamet.autologger.ocr.MlKitTextScanner
 import com.chamet.autologger.ocr.RaceSessionTracker
@@ -45,6 +51,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.Locale
 import kotlin.math.abs
 
 class OverlayCaptureService : LifecycleService() {
@@ -60,7 +67,7 @@ class OverlayCaptureService : LifecycleService() {
 
     private var autoCaptureJob: Job? = null
     private val captureMutex = Mutex()
-    private var isUpdatingSwitchProgrammatically = false
+    private var isUpdatingSwitchesProgrammatically = false
 
     // Overlay views
     private var bubbleContainer: View? = null
@@ -70,12 +77,17 @@ class OverlayCaptureService : LifecycleService() {
     private var hudDragHandle: View? = null
     private var btnMinimize: ImageButton? = null
     private var btnCloseOverlay: ImageButton? = null
+    private var txtBrainStats: TextView? = null
     private var txtStatusBadge: TextView? = null
-    private var txtTrackSlot: TextView? = null
-    private var txtLineup: TextView? = null
+    private var btnChipTrack: MaterialButton? = null
+    private var btnChipSlot: MaterialButton? = null
+    private var txtOcrConfidenceBadge: TextView? = null
+    private var btnChipCar1: MaterialButton? = null
+    private var btnChipCar2: MaterialButton? = null
+    private var btnChipCar3: MaterialButton? = null
     private var txtWinnerBanner: TextView? = null
+    private var txtTopPickBadge: TextView? = null
     private var txtConfidenceBadge: TextView? = null
-    private var predictionContainer: LinearLayout? = null
     private var txtPredEmpty: TextView? = null
     private var predRow1: View? = null
     private var predRow2: View? = null
@@ -92,9 +104,16 @@ class OverlayCaptureService : LifecycleService() {
     private var txtPredPct3: TextView? = null
     private var txtPredReason3: TextView? = null
     private var barPred3: ProgressBar? = null
+    private var btnQuickWinCar1: MaterialButton? = null
+    private var btnQuickWinCar2: MaterialButton? = null
+    private var btnQuickWinCar3: MaterialButton? = null
+    private var debugOcrPanel: View? = null
+    private var txtDebugMatched: TextView? = null
+    private var txtDebugRawOcr: TextView? = null
     private var btnCaptureNow: MaterialButton? = null
     private var btnOpenHistory: MaterialButton? = null
     private var switchAutoCapture: SwitchMaterial? = null
+    private var switchDebugOcr: SwitchMaterial? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -105,9 +124,12 @@ class OverlayCaptureService : LifecycleService() {
         OverlayStateBus.update {
             it.copy(
                 isServiceRunning = true,
+                isDebugOcrEnabled = app.preferences.debugOcrOverlayEnabled,
                 statusMessage = "Overlay active"
             )
         }
+
+        observeBrainState()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -166,6 +188,11 @@ class OverlayCaptureService : LifecycleService() {
                 val enabled = intent?.getBooleanExtra(EXTRA_AUTO_ENABLED, false) ?: false
                 setAutoCaptureEnabled(enabled)
             }
+
+            ACTION_SET_DEBUG_OCR -> {
+                val enabled = intent?.getBooleanExtra(EXTRA_DEBUG_ENABLED, false) ?: false
+                setDebugOcrEnabled(enabled)
+            }
         }
 
         return START_NOT_STICKY
@@ -190,8 +217,15 @@ class OverlayCaptureService : LifecycleService() {
         super.onDestroy()
     }
 
-    override fun onBind(intent: Intent): IBinder? {
-        return super.onBind(intent)
+    override fun onBind(intent: Intent): IBinder? = super.onBind(intent)
+
+    private fun observeBrainState() {
+        lifecycleScope.launch {
+            app.repository.observeAiBrainState().collect { brain ->
+                OverlayStateBus.update { it.copy(brainState = brain) }
+                refreshOverlayUi()
+            }
+        }
     }
 
     private fun startForegroundCompatible(useMediaProjectionType: Boolean) {
@@ -240,9 +274,23 @@ class OverlayCaptureService : LifecycleService() {
         )
 
         val statusSummary = buildString {
-            append(if (currentState.isAutoCaptureEnabled) "Auto-capture ON (3s)" else "Tap bubble to capture")
+            append(if (currentState.isAutoCaptureEnabled) "Auto 3s ON" else "Tap bubble to scan")
+            append(
+                String.format(
+                    Locale.US,
+                    " • AI %.1f%%",
+                    currentState.brainState.accuracyPercent
+                )
+            )
             currentState.prediction?.topPick?.let { top ->
-                append(" • Top: ${top.vehicle.name} ${String.format("%.1f%%", top.winProbabilityPercent)}")
+                append(
+                    String.format(
+                        Locale.US,
+                        " • %s %.1f%%",
+                        top.vehicle.name,
+                        top.winProbabilityPercent
+                    )
+                )
             }
         }
 
@@ -259,7 +307,7 @@ class OverlayCaptureService : LifecycleService() {
     }
 
     private fun updateNotification() {
-        val nm = getSystemService(android.app.NotificationManager::class.java)
+        val nm = getSystemService(NotificationManager::class.java)
         nm?.notify(NOTIFICATION_ID, buildNotification())
     }
 
@@ -344,6 +392,12 @@ class OverlayCaptureService : LifecycleService() {
         }
     }
 
+    private fun setDebugOcrEnabled(enabled: Boolean) {
+        app.preferences.debugOcrOverlayEnabled = enabled
+        OverlayStateBus.update { it.copy(isDebugOcrEnabled = enabled) }
+        refreshOverlayUi()
+    }
+
     private suspend fun performCaptureAndAnalyze(isAutoCapture: Boolean) {
         if (!screenCaptureController.isActive) {
             if (!isAutoCapture) {
@@ -363,56 +417,54 @@ class OverlayCaptureService : LifecycleService() {
             }
             refreshOverlayUi()
 
-            val bitmap = try {
-                // Temporarily hide overlay for ~50ms so OCR never reads its own HUD text
-                withContext(Dispatchers.Main) {
-                    overlayView?.visibility = View.INVISIBLE
-                }
-                delay(55L)
-                screenCaptureController.captureBitmap()
-            } finally {
-                withContext(Dispatchers.Main) {
-                    overlayView?.visibility = View.VISIBLE
-                }
-            }
-
-            if (bitmap == null) {
-                OverlayStateBus.update {
-                    it.copy(
-                        isScanning = false,
-                        statusMessage = "No frame available yet — retry"
-                    )
-                }
-                refreshOverlayUi()
-                return@withLock
-            }
-
             try {
-                val ocrLines = textScanner.recognizeLines(bitmap)
-                val parsed = withContext(Dispatchers.Default) {
-                    app.ocrParser.parse(ocrLines)
-                }
-                val history = withContext(Dispatchers.IO) {
-                    app.repository.getAllRoundsOnce()
-                }
-                val now = System.currentTimeMillis()
-                val update = withContext(Dispatchers.Default) {
-                    app.sessionTracker.processFrame(
-                        frame = parsed,
-                        history = history,
-                        isAutoCapture = isAutoCapture,
-                        nowMillis = now
-                    )
-                }
+                // On manual tap, run a fast 2-frame burst (~120ms apart) so 2-frame consensus
+                // confirms stable readings immediately in one tap without requiring 2 user taps.
+                val framesToScan = if (isAutoCapture) 1 else 2
+                var lastUpdate: SessionFrameUpdate? = null
 
-                if (update.loggedRound != null) {
-                    withContext(Dispatchers.IO) {
-                        app.repository.insertRound(update.loggedRound)
+                for (pass in 1..framesToScan) {
+                    val rawBitmap = try {
+                        withContext(Dispatchers.Main) {
+                            overlayView?.visibility = View.INVISIBLE
+                        }
+                        delay(50L)
+                        screenCaptureController.captureBitmap()
+                    } finally {
+                        withContext(Dispatchers.Main) {
+                            overlayView?.visibility = View.VISIBLE
+                        }
+                    }
+
+                    if (rawBitmap == null) {
+                        if (pass == 1 && lastUpdate == null) {
+                            OverlayStateBus.update {
+                                it.copy(
+                                    isScanning = false,
+                                    statusMessage = "No frame available yet — retry"
+                                )
+                            }
+                            refreshOverlayUi()
+                            return@withLock
+                        }
+                        continue
+                    }
+
+                    val update = processSingleBitmapInMemory(
+                        rawBitmap = rawBitmap,
+                        isAutoCapture = isAutoCapture
+                    )
+                    lastUpdate = update
+
+                    if (pass < framesToScan) {
+                        delay(110L)
                     }
                 }
 
-                val timeStr = RaceSessionTracker.formatTimestamp(now)
-                applySessionUpdate(update, timeStr)
+                lastUpdate?.let { update ->
+                    val timeStr = RaceSessionTracker.formatTimestamp(System.currentTimeMillis())
+                    applySessionUpdate(update, timeStr)
+                }
             } catch (t: Throwable) {
                 OverlayStateBus.update {
                     it.copy(
@@ -421,11 +473,164 @@ class OverlayCaptureService : LifecycleService() {
                     )
                 }
                 refreshOverlayUi()
-            } finally {
-                if (!bitmap.isRecycled) {
-                    bitmap.recycle()
+            }
+        }
+    }
+
+    private suspend fun processSingleBitmapInMemory(
+        rawBitmap: Bitmap,
+        isAutoCapture: Boolean
+    ): SessionFrameUpdate {
+        var processedBitmap: Bitmap? = null
+        try {
+            val useContrast = app.preferences.contrastEnhancementEnabled
+            processedBitmap = withContext(Dispatchers.Default) {
+                BitmapPreprocessor.prepareForOcr(
+                    source = rawBitmap,
+                    cropSystemBars = true,
+                    enhanceContrast = useContrast
+                )
+            }
+
+            // Immediately recycle raw captured bitmap once preprocessed copy exists
+            if (!rawBitmap.isRecycled) {
+                rawBitmap.recycle()
+            }
+
+            val document = textScanner.recognizeDocument(processedBitmap)
+
+            // Immediately recycle preprocessed bitmap before parsing & DB work
+            if (!processedBitmap.isRecycled) {
+                processedBitmap.recycle()
+            }
+
+            val parsed = withContext(Dispatchers.Default) {
+                app.ocrParser.parse(document)
+            }
+
+            if (app.preferences.debugOcrOverlayEnabled) {
+                Log.d(TAG_OCR, "CLEANED: ${parsed.debugSummary}")
+                Log.d(TAG_OCR, "RAW: ${parsed.rawText.replace("\n", " | ")}")
+            }
+
+            val history = withContext(Dispatchers.IO) {
+                app.repository.getAllRoundsOnce()
+            }
+            val brain = withContext(Dispatchers.IO) {
+                app.repository.getAiBrainStateOnce()
+            }
+            val now = System.currentTimeMillis()
+            val update = withContext(Dispatchers.Default) {
+                app.sessionTracker.processFrame(
+                    frame = parsed,
+                    history = history,
+                    brainState = brain,
+                    isAutoCapture = isAutoCapture,
+                    bypassDebounce = false,
+                    nowMillis = now
+                )
+            }
+
+            if (update.loggedRound != null) {
+                withContext(Dispatchers.IO) {
+                    app.repository.insertRound(update.loggedRound)
                 }
             }
+            if (update.updatedBrainState != null) {
+                withContext(Dispatchers.IO) {
+                    app.repository.saveAiBrainState(update.updatedBrainState)
+                }
+            }
+
+            return update
+        } finally {
+            if (!rawBitmap.isRecycled) {
+                rawBitmap.recycle()
+            }
+            if (processedBitmap != null && !processedBitmap.isRecycled) {
+                processedBitmap.recycle()
+            }
+        }
+    }
+
+    private fun cycleTrackOverride() {
+        val tracks = TrackType.entries
+        val current = OverlayStateBus.state.value.activeTrack
+        val next = if (current == null) tracks.first() else tracks[(current.ordinal + 1) % tracks.size]
+        applyOverride(track = next)
+    }
+
+    private fun cycleSlotOverride() {
+        val current = OverlayStateBus.state.value.activeSlot ?: 0
+        val next = (current % 3) + 1
+        applyOverride(slot = next)
+    }
+
+    private fun cycleVehicleOverride(positionIndex: Int) {
+        val currentLineup = OverlayStateBus.state.value.activeLineup.toMutableList()
+        val allVehicles = VehicleType.entries
+        while (currentLineup.size < 3) {
+            val nextUnused = allVehicles.first { it !in currentLineup }
+            currentLineup.add(nextUnused)
+        }
+        val currentCar = currentLineup[positionIndex]
+        val otherTwo = currentLineup.filterIndexed { idx, _ -> idx != positionIndex }.toSet()
+        var candidateIdx = (currentCar.ordinal + 1) % allVehicles.size
+        while (allVehicles[candidateIdx] in otherTwo) {
+            candidateIdx = (candidateIdx + 1) % allVehicles.size
+        }
+        currentLineup[positionIndex] = allVehicles[candidateIdx]
+        applyOverride(lineup = currentLineup)
+    }
+
+    private fun applyOverride(
+        track: TrackType? = null,
+        slot: Int? = null,
+        lineup: List<VehicleType>? = null
+    ) {
+        lifecycleScope.launch {
+            val history = withContext(Dispatchers.IO) { app.repository.getAllRoundsOnce() }
+            val brain = withContext(Dispatchers.IO) { app.repository.getAiBrainStateOnce() }
+            val update = withContext(Dispatchers.Default) {
+                app.sessionTracker.applyManualOverride(
+                    track = track,
+                    slot = slot,
+                    lineup = lineup,
+                    history = history,
+                    brainState = brain
+                )
+            }
+            applySessionUpdate(update, RaceSessionTracker.formatTimestamp(System.currentTimeMillis()))
+        }
+    }
+
+    private fun quickSaveWinner(carIndex: Int) {
+        val lineup = OverlayStateBus.state.value.activeLineup
+        val winner = lineup.getOrNull(carIndex) ?: return
+
+        lifecycleScope.launch {
+            val history = withContext(Dispatchers.IO) { app.repository.getAllRoundsOnce() }
+            val brain = withContext(Dispatchers.IO) { app.repository.getAiBrainStateOnce() }
+            val update = withContext(Dispatchers.Default) {
+                app.sessionTracker.logManualWinner(
+                    winner = winner,
+                    history = history,
+                    brainState = brain
+                )
+            } ?: return@launch
+
+            if (update.loggedRound != null) {
+                withContext(Dispatchers.IO) {
+                    app.repository.insertRound(update.loggedRound)
+                }
+            }
+            if (update.updatedBrainState != null) {
+                withContext(Dispatchers.IO) {
+                    app.repository.saveAiBrainState(update.updatedBrainState)
+                }
+            }
+
+            applySessionUpdate(update, RaceSessionTracker.formatTimestamp(System.currentTimeMillis()))
         }
     }
 
@@ -440,6 +645,11 @@ class OverlayCaptureService : LifecycleService() {
                 activeLineup = update.activeLineup,
                 detectedWinner = update.detectedWinner,
                 prediction = update.prediction,
+                brainState = update.updatedBrainState ?: prev.brainState,
+                ocrConfidencePercent = update.ocrConfidencePercent,
+                consensusInfo = update.consensusInfo,
+                rawOcrDebugText = update.rawOcrDebugText,
+                cleanedOcrDebugText = update.cleanedOcrDebugText,
                 lastCaptureTimeFormatted = timeStr
             )
         }
@@ -487,12 +697,17 @@ class OverlayCaptureService : LifecycleService() {
         hudDragHandle = view.findViewById(R.id.hudDragHandle)
         btnMinimize = view.findViewById(R.id.btnOverlayMinimize)
         btnCloseOverlay = view.findViewById(R.id.btnOverlayClose)
+        txtBrainStats = view.findViewById(R.id.txtOverlayBrainStats)
         txtStatusBadge = view.findViewById(R.id.txtOverlayStatus)
-        txtTrackSlot = view.findViewById(R.id.txtOverlayTrackSlot)
-        txtLineup = view.findViewById(R.id.txtOverlayLineup)
+        btnChipTrack = view.findViewById(R.id.btnChipTrack)
+        btnChipSlot = view.findViewById(R.id.btnChipSlot)
+        txtOcrConfidenceBadge = view.findViewById(R.id.txtOcrConfidenceBadge)
+        btnChipCar1 = view.findViewById(R.id.btnChipCar1)
+        btnChipCar2 = view.findViewById(R.id.btnChipCar2)
+        btnChipCar3 = view.findViewById(R.id.btnChipCar3)
         txtWinnerBanner = view.findViewById(R.id.txtOverlayWinner)
+        txtTopPickBadge = view.findViewById(R.id.txtOverlayTopPickBadge)
         txtConfidenceBadge = view.findViewById(R.id.txtOverlayConfidence)
-        predictionContainer = view.findViewById(R.id.predictionListContainer)
         txtPredEmpty = view.findViewById(R.id.txtPredictionEmpty)
 
         predRow1 = view.findViewById(R.id.predRow1)
@@ -514,20 +729,23 @@ class OverlayCaptureService : LifecycleService() {
         txtPredReason3 = view.findViewById(R.id.txtPredReason3)
         barPred3 = view.findViewById(R.id.barPred3)
 
+        btnQuickWinCar1 = view.findViewById(R.id.btnQuickWinCar1)
+        btnQuickWinCar2 = view.findViewById(R.id.btnQuickWinCar2)
+        btnQuickWinCar3 = view.findViewById(R.id.btnQuickWinCar3)
+
+        debugOcrPanel = view.findViewById(R.id.debugOcrPanel)
+        txtDebugMatched = view.findViewById(R.id.txtDebugMatched)
+        txtDebugRawOcr = view.findViewById(R.id.txtDebugRawOcr)
+
         btnCaptureNow = view.findViewById(R.id.btnOverlayCapture)
         btnOpenHistory = view.findViewById(R.id.btnOverlayHistory)
         switchAutoCapture = view.findViewById(R.id.switchOverlayAuto)
+        switchDebugOcr = view.findViewById(R.id.switchOverlayDebug)
 
-        btnMinimize?.setOnClickListener {
-            setExpandedState(false)
-        }
-        btnCloseOverlay?.setOnClickListener {
-            stopSelf()
-        }
+        btnMinimize?.setOnClickListener { setExpandedState(false) }
+        btnCloseOverlay?.setOnClickListener { stopSelf() }
         btnCaptureNow?.setOnClickListener {
-            lifecycleScope.launch {
-                performCaptureAndAnalyze(isAutoCapture = false)
-            }
+            lifecycleScope.launch { performCaptureAndAnalyze(isAutoCapture = false) }
         }
         btnOpenHistory?.setOnClickListener {
             val intent = Intent(this, MainActivity::class.java).apply {
@@ -537,11 +755,27 @@ class OverlayCaptureService : LifecycleService() {
             startActivity(intent)
             setExpandedState(false)
         }
+
         switchAutoCapture?.setOnCheckedChangeListener { _, isChecked ->
-            if (!isUpdatingSwitchProgrammatically) {
+            if (!isUpdatingSwitchesProgrammatically) {
                 setAutoCaptureEnabled(isChecked)
             }
         }
+        switchDebugOcr?.setOnCheckedChangeListener { _, isChecked ->
+            if (!isUpdatingSwitchesProgrammatically) {
+                setDebugOcrEnabled(isChecked)
+            }
+        }
+
+        btnChipTrack?.setOnClickListener { cycleTrackOverride() }
+        btnChipSlot?.setOnClickListener { cycleSlotOverride() }
+        btnChipCar1?.setOnClickListener { cycleVehicleOverride(0) }
+        btnChipCar2?.setOnClickListener { cycleVehicleOverride(1) }
+        btnChipCar3?.setOnClickListener { cycleVehicleOverride(2) }
+
+        btnQuickWinCar1?.setOnClickListener { quickSaveWinner(0) }
+        btnQuickWinCar2?.setOnClickListener { quickSaveWinner(1) }
+        btnQuickWinCar3?.setOnClickListener { quickSaveWinner(2) }
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -619,15 +853,20 @@ class OverlayCaptureService : LifecycleService() {
 
     private fun refreshOverlayUi() {
         val state = OverlayStateBus.state.value
+        val brain: AiBrainState = state.brainState
 
         bubbleContainer?.visibility = if (isExpanded) View.GONE else View.VISIBLE
         hudContainer?.visibility = if (isExpanded) View.VISIBLE else View.GONE
 
-        // Update collapsed bubble badge
         val topPick = state.prediction?.topPick
         bubbleBadgeText?.text = when {
             state.isScanning -> "..."
-            topPick != null -> "${topPick.vehicle.name.take(5)}\n${String.format("%.0f%%", topPick.winProbabilityPercent)}"
+            topPick != null -> String.format(
+                Locale.US,
+                "%s\n%.0f%%",
+                topPick.vehicle.name.take(5),
+                topPick.winProbabilityPercent
+            )
             state.isAutoCaptureEnabled -> "AUTO\n3s"
             else -> "AI\nLOG"
         }
@@ -640,19 +879,34 @@ class OverlayCaptureService : LifecycleService() {
             }
         )
 
-        // Update HUD status & fields
+        txtBrainStats?.text = String.format(
+            Locale.US,
+            "Acc: %.1f%%  |  Streak: %d  |  Eval: %d",
+            brain.accuracyPercent,
+            brain.currentStreak,
+            brain.evaluatedCount
+        )
         txtStatusBadge?.text = state.statusMessage
-        txtTrackSlot?.text = if (state.activeTrack != null) {
-            "Track: ${state.activeTrack.name}  •  Slot ${state.activeSlot ?: "?"}"
-        } else {
-            "Track: --  •  Slot --"
-        }
 
-        txtLineup?.text = if (state.activeLineup.isNotEmpty()) {
-            "Cars: ${state.activeLineup.joinToString("  |  ") { it.name }}"
-        } else {
-            "Cars: Waiting for 3 vehicles..."
-        }
+        btnChipTrack?.text = "TRK: ${state.activeTrack?.name ?: "--"}"
+        btnChipSlot?.text = "S: ${state.activeSlot ?: "--"}"
+        txtOcrConfidenceBadge?.text = "OCR ${state.ocrConfidencePercent}% (${state.consensusInfo})"
+
+        val car1 = state.activeLineup.getOrNull(0)
+        val car2 = state.activeLineup.getOrNull(1)
+        val car3 = state.activeLineup.getOrNull(2)
+
+        btnChipCar1?.text = "C1: ${car1?.name ?: "--"}"
+        btnChipCar2?.text = "C2: ${car2?.name ?: "--"}"
+        btnChipCar3?.text = "C3: ${car3?.name ?: "--"}"
+
+        val hasFullLineup = state.activeTrack != null && state.activeLineup.size == 3
+        btnQuickWinCar1?.isEnabled = hasFullLineup
+        btnQuickWinCar2?.isEnabled = hasFullLineup
+        btnQuickWinCar3?.isEnabled = hasFullLineup
+        btnQuickWinCar1?.text = if (car1 != null) "WIN ${car1.name}" else "CAR 1"
+        btnQuickWinCar2?.text = if (car2 != null) "WIN ${car2.name}" else "CAR 2"
+        btnQuickWinCar3?.text = if (car3 != null) "WIN ${car3.name}" else "CAR 3"
 
         if (state.detectedWinner != null) {
             txtWinnerBanner?.visibility = View.VISIBLE
@@ -668,15 +922,24 @@ class OverlayCaptureService : LifecycleService() {
             txtWinnerBanner?.visibility = View.GONE
         }
 
-        isUpdatingSwitchProgrammatically = true
+        isUpdatingSwitchesProgrammatically = true
         switchAutoCapture?.isChecked = state.isAutoCaptureEnabled
-        isUpdatingSwitchProgrammatically = false
+        switchDebugOcr?.isChecked = state.isDebugOcrEnabled
+        isUpdatingSwitchesProgrammatically = false
+
+        debugOcrPanel?.visibility = if (state.isDebugOcrEnabled) View.VISIBLE else View.GONE
+        if (state.isDebugOcrEnabled) {
+            txtDebugMatched?.text = "MATCHED: ${state.cleanedOcrDebugText.ifBlank { "--" }}"
+            val compactRaw = state.rawOcrDebugText.replace("\n", " | ").ifBlank { "--" }
+            txtDebugRawOcr?.text = "RAW: $compactRaw"
+        }
 
         bindPredictionRows(state.prediction)
     }
 
     private fun bindPredictionRows(prediction: AiPredictionResult?) {
         if (prediction == null || prediction.predictions.isEmpty()) {
+            txtTopPickBadge?.text = "AI Prediction"
             txtConfidenceBadge?.text = "IDLE"
             txtPredEmpty?.visibility = View.VISIBLE
             predRow1?.visibility = View.GONE
@@ -685,6 +948,12 @@ class OverlayCaptureService : LifecycleService() {
             return
         }
 
+        val top = prediction.topPick
+        txtTopPickBadge?.text = if (top != null) {
+            String.format(Locale.US, "★ PICK: %s (%.1f%%)", top.vehicle.name, top.winProbabilityPercent)
+        } else {
+            "AI Prediction"
+        }
         txtConfidenceBadge?.text = "${prediction.confidenceLabel} (${prediction.totalHistoryCount})"
         txtPredEmpty?.visibility = View.GONE
 
@@ -701,7 +970,7 @@ class OverlayCaptureService : LifecycleService() {
             } else {
                 holder.row?.visibility = View.VISIBLE
                 holder.name?.text = "#${index + 1} ${item.vehicle.name}"
-                holder.pct?.text = String.format("%.1f%%", item.winProbabilityPercent)
+                holder.pct?.text = String.format(Locale.US, "%.1f%%", item.winProbabilityPercent)
                 holder.reason?.text = item.reasonTag
                 holder.bar?.progress = item.winProbabilityPercent.toInt().coerceIn(0, 100)
             }
@@ -770,18 +1039,21 @@ class OverlayCaptureService : LifecycleService() {
     )
 
     companion object {
+        private const val TAG_OCR = "ChametOCR"
         private const val NOTIFICATION_ID = 4107
 
         const val ACTION_START_OVERLAY = "com.chamet.autologger.action.START_OVERLAY"
         const val ACTION_START_PROJECTION = "com.chamet.autologger.action.START_PROJECTION"
         const val ACTION_CAPTURE_NOW = "com.chamet.autologger.action.CAPTURE_NOW"
         const val ACTION_SET_AUTO_CAPTURE = "com.chamet.autologger.action.SET_AUTO_CAPTURE"
+        const val ACTION_SET_DEBUG_OCR = "com.chamet.autologger.action.SET_DEBUG_OCR"
         const val ACTION_STOP_SERVICE = "com.chamet.autologger.action.STOP_SERVICE"
 
         private const val EXTRA_RESULT_CODE = "extra_result_code"
         private const val EXTRA_PROJECTION_DATA = "extra_projection_data"
         private const val EXTRA_TRIGGER_CAPTURE = "extra_trigger_capture"
         private const val EXTRA_AUTO_ENABLED = "extra_auto_enabled"
+        private const val EXTRA_DEBUG_ENABLED = "extra_debug_enabled"
 
         fun startOverlayOnly(context: Context) {
             val intent = Intent(context, OverlayCaptureService::class.java).apply {
@@ -809,6 +1081,14 @@ class OverlayCaptureService : LifecycleService() {
             val intent = Intent(context, OverlayCaptureService::class.java).apply {
                 action = ACTION_SET_AUTO_CAPTURE
                 putExtra(EXTRA_AUTO_ENABLED, enabled)
+            }
+            context.startService(intent)
+        }
+
+        fun setDebugOcr(context: Context, enabled: Boolean) {
+            val intent = Intent(context, OverlayCaptureService::class.java).apply {
+                action = ACTION_SET_DEBUG_OCR
+                putExtra(EXTRA_DEBUG_ENABLED, enabled)
             }
             context.startService(intent)
         }

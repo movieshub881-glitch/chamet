@@ -16,6 +16,14 @@ class LoggerPreferences(context: Context) {
         get() = prefs.getLong(KEY_INTERVAL_MS, DEFAULT_INTERVAL_MS)
         set(value) = prefs.edit().putLong(KEY_INTERVAL_MS, value.coerceIn(1500L, 15000L)).apply()
 
+    var debugOcrOverlayEnabled: Boolean
+        get() = prefs.getBoolean(KEY_DEBUG_OCR_OVERLAY, false)
+        set(value) = prefs.edit().putBoolean(KEY_DEBUG_OCR_OVERLAY, value).apply()
+
+    var contrastEnhancementEnabled: Boolean
+        get() = prefs.getBoolean(KEY_CONTRAST_ENHANCEMENT, true)
+        set(value) = prefs.edit().putBoolean(KEY_CONTRAST_ENHANCEMENT, value).apply()
+
     var overlayX: Int
         get() = prefs.getInt(KEY_OVERLAY_X, 24)
         set(value) = prefs.edit().putInt(KEY_OVERLAY_X, value).apply()
@@ -28,6 +36,8 @@ class LoggerPreferences(context: Context) {
         private const val PREFS_NAME = "chamet_logger_prefs"
         private const val KEY_AUTO_CAPTURE = "auto_capture_enabled"
         private const val KEY_INTERVAL_MS = "auto_capture_interval_ms"
+        private const val KEY_DEBUG_OCR_OVERLAY = "debug_ocr_overlay_enabled"
+        private const val KEY_CONTRAST_ENHANCEMENT = "contrast_enhancement_enabled"
         private const val KEY_OVERLAY_X = "overlay_x"
         private const val KEY_OVERLAY_Y = "overlay_y"
         const val DEFAULT_INTERVAL_MS = 3000L

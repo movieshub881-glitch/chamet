@@ -1,6 +1,7 @@
 package com.chamet.autologger.service
 
 import com.chamet.autologger.ai.AiPredictionResult
+import com.chamet.autologger.domain.model.AiBrainState
 import com.chamet.autologger.domain.model.TrackType
 import com.chamet.autologger.domain.model.VehicleType
 import com.chamet.autologger.ocr.FrameStatus
@@ -12,6 +13,7 @@ data class OverlayServiceState(
     val isServiceRunning: Boolean = false,
     val hasMediaProjection: Boolean = false,
     val isAutoCaptureEnabled: Boolean = false,
+    val isDebugOcrEnabled: Boolean = false,
     val isScanning: Boolean = false,
     val status: FrameStatus = FrameStatus.NO_RACE_DETECTED,
     val statusMessage: String = "Overlay stopped",
@@ -19,7 +21,12 @@ data class OverlayServiceState(
     val activeSlot: Int? = null,
     val activeLineup: List<VehicleType> = emptyList(),
     val detectedWinner: VehicleType? = null,
+    val ocrConfidencePercent: Int = 0,
+    val consensusInfo: String = "T:0/2 S:0/2 C:0/2",
+    val rawOcrDebugText: String = "",
+    val cleanedOcrDebugText: String = "",
     val prediction: AiPredictionResult? = null,
+    val brainState: AiBrainState = AiBrainState(),
     val lastCaptureTimeFormatted: String? = null
 )
 

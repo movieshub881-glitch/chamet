@@ -32,9 +32,6 @@ class ScreenCaptureController {
 
     private val pendingCapture = AtomicReference<CompletableDeferred<Bitmap?>?>(null)
 
-    @Volatile
-    private var lastReusableBitmap: Bitmap? = null
-
     val isActive: Boolean
         get() = mediaProjection != null && virtualDisplay != null
 
@@ -104,6 +101,10 @@ class ScreenCaptureController {
         }
     }
 
+    /**
+     * Captures a single frame strictly in memory. The caller MUST call bitmap.recycle()
+     * immediately after OCR processing finishes.
+     */
     suspend fun captureBitmap(timeoutMs: Long = 900L): Bitmap? {
         if (!isActive) return null
 
@@ -111,7 +112,7 @@ class ScreenCaptureController {
         val previous = pendingCapture.getAndSet(deferred)
         previous?.cancel()
 
-        // Nudge SurfaceFlinger so even static screens deliver a fresh frame
+        // Re-bind surface to prompt SurfaceFlinger to queue a fresh composite frame even on static screens
         captureHandler?.post {
             val currentReader = imageReader
             if (currentReader != null) {
@@ -123,14 +124,7 @@ class ScreenCaptureController {
             deferred.await()
         }
         pendingCapture.compareAndSet(deferred, null)
-
-        if (captured != null) {
-            lastReusableBitmap = captured.copy(Bitmap.Config.ARGB_8888, false)
-            return captured
-        }
-
-        // Fallback to most recent cached snapshot if screen stayed 100% static
-        return lastReusableBitmap?.copy(Bitmap.Config.ARGB_8888, false)
+        return captured
     }
 
     @SuppressLint("WrongConstant")
@@ -208,8 +202,5 @@ class ScreenCaptureController {
         handlerThread?.quitSafely()
         handlerThread = null
         captureHandler = null
-
-        lastReusableBitmap?.recycle()
-        lastReusableBitmap = null
     }
 }

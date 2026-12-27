@@ -31,6 +31,7 @@ import com.google.android.material.snackbar.Snackbar
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Locale
 
 class DashboardFragment : Fragment() {
 
@@ -40,7 +41,7 @@ class DashboardFragment : Fragment() {
     private val app: ChametAutoLoggerApp
         get() = requireActivity().application as ChametAutoLoggerApp
 
-    private var isUpdatingSwitch = false
+    private var isUpdatingSwitches = false
     private var pendingProjectionRequestAfterNotification = false
 
     private val overlayPermissionLauncher = registerForActivityResult(
@@ -96,6 +97,7 @@ class DashboardFragment : Fragment() {
         setupControls()
         setupAiSandbox()
         observeOverlayState()
+        observeBrainState()
         updatePermissionLabels()
     }
 
@@ -137,7 +139,7 @@ class DashboardFragment : Fragment() {
         }
 
         binding.switchAutoCapture.setOnCheckedChangeListener { _, isChecked ->
-            if (isUpdatingSwitch) return@setOnCheckedChangeListener
+            if (isUpdatingSwitches) return@setOnCheckedChangeListener
             val state = OverlayStateBus.state.value
             app.preferences.autoCaptureEnabled = isChecked
             if (state.isServiceRunning) {
@@ -145,6 +147,19 @@ class DashboardFragment : Fragment() {
             } else if (isChecked) {
                 startOverlayFlow()
             }
+        }
+
+        binding.switchDebugOcr.setOnCheckedChangeListener { _, isChecked ->
+            if (isUpdatingSwitches) return@setOnCheckedChangeListener
+            app.preferences.debugOcrOverlayEnabled = isChecked
+            if (OverlayStateBus.state.value.isServiceRunning) {
+                OverlayCaptureService.setDebugOcr(requireContext(), isChecked)
+            }
+        }
+
+        binding.switchContrastPreprocess.setOnCheckedChangeListener { _, isChecked ->
+            if (isUpdatingSwitches) return@setOnCheckedChangeListener
+            app.preferences.contrastEnhancementEnabled = isChecked
         }
     }
 
@@ -203,6 +218,25 @@ class DashboardFragment : Fragment() {
         }
     }
 
+    private fun observeBrainState() {
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                app.repository.observeAiBrainState().collect { brain ->
+                    binding.txtDashboardBrainStats.text = String.format(
+                        Locale.US,
+                        "AI Accuracy: %.1f%% (%d/%d)  |  Streak: %d",
+                        brain.accuracyPercent,
+                        brain.correctCount,
+                        brain.evaluatedCount,
+                        brain.currentStreak
+                    )
+                    binding.txtSandboxWeightsSubtitle.text =
+                        "Learned Weights: ${brain.toWeightsSummary()}"
+                }
+            }
+        }
+    }
+
     private fun observeOverlayState() {
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -222,13 +256,20 @@ class DashboardFragment : Fragment() {
 
                     binding.btnCaptureNow.isEnabled = state.isServiceRunning
 
-                    isUpdatingSwitch = true
+                    isUpdatingSwitches = true
                     binding.switchAutoCapture.isChecked = if (state.isServiceRunning) {
                         state.isAutoCaptureEnabled
                     } else {
                         app.preferences.autoCaptureEnabled
                     }
-                    isUpdatingSwitch = false
+                    binding.switchDebugOcr.isChecked = if (state.isServiceRunning) {
+                        state.isDebugOcrEnabled
+                    } else {
+                        app.preferences.debugOcrOverlayEnabled
+                    }
+                    binding.switchContrastPreprocess.isChecked =
+                        app.preferences.contrastEnhancementEnabled
+                    isUpdatingSwitches = false
 
                     val trackSlotStr = if (state.activeTrack != null) {
                         "${state.activeTrack.name} Slot ${state.activeSlot ?: "?"}"
@@ -241,18 +282,29 @@ class DashboardFragment : Fragment() {
                         "--"
                     }
                     val winnerStr = state.detectedWinner?.name ?: "--"
-                    binding.txtLiveRaceMeta.text =
-                        "Status: ${state.statusMessage}\n" +
-                            "Track: $trackSlotStr  |  Cars: $carsStr\n" +
-                            "Winner: $winnerStr" +
-                            (state.lastCaptureTimeFormatted?.let { "  |  Last Scan: $it" } ?: "")
+                    binding.txtLiveRaceMeta.text = buildString {
+                        append("Status: ${state.statusMessage}\n")
+                        append("OCR Confidence: ${state.ocrConfidencePercent}% (${state.consensusInfo})\n")
+                        append("Track: $trackSlotStr  |  Cars: $carsStr\n")
+                        append("Winner: $winnerStr")
+                        state.lastCaptureTimeFormatted?.let { append("  |  Scan: $it") }
+                    }
 
                     val pred = state.prediction
                     if (pred != null) {
                         binding.txtLivePredictionSummary.text = buildString {
                             append("AI Confidence: ${pred.confidenceLabel} (${pred.totalHistoryCount} rounds)\n")
                             pred.predictions.forEachIndexed { idx, p ->
-                                append("#${idx + 1} ${p.vehicle.name}: ${String.format("%.1f%%", p.winProbabilityPercent)} (${p.reasonTag})\n")
+                                append(
+                                    String.format(
+                                        Locale.US,
+                                        "#%d %s: %.1f%% (%s)\n",
+                                        idx + 1,
+                                        p.vehicle.name,
+                                        p.winProbabilityPercent,
+                                        p.reasonTag
+                                    )
+                                )
                             }
                         }.trim()
                     } else {
@@ -308,15 +360,24 @@ class DashboardFragment : Fragment() {
             val history = withContext(Dispatchers.IO) {
                 app.repository.getAllRoundsOnce()
             }
+            val brain = withContext(Dispatchers.IO) {
+                app.repository.getAiBrainStateOnce()
+            }
             val result = withContext(Dispatchers.Default) {
-                app.aiScoringEngine.predict(track, slot, candidates, history)
+                app.aiScoringEngine.predict(track, slot, candidates, history, brain)
             }
             binding.txtSandboxOutput.text = buildString {
                 append("${track.name} Slot $slot • ${result.confidenceLabel} (${result.totalHistoryCount} logged)\n")
                 result.predictions.forEachIndexed { idx, p ->
                     append(
-                        "#${idx + 1} ${p.vehicle.name.padEnd(8)} " +
-                            "${String.format("%5.1f%%", p.winProbabilityPercent)} | ${p.reasonTag}\n"
+                        String.format(
+                            Locale.US,
+                            "#%d %-8s %5.1f%% | %s\n",
+                            idx + 1,
+                            p.vehicle.name,
+                            p.winProbabilityPercent,
+                            p.reasonTag
+                        )
                     )
                 }
             }.trim()

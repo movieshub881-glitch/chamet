@@ -14,7 +14,9 @@ import com.chamet.autologger.ocr.RaceSessionTracker
 class ChametAutoLoggerApp : Application() {
 
     val database: AppDatabase by lazy { AppDatabase.getInstance(this) }
-    val repository: RaceRepository by lazy { RaceRepository(database.raceRoundDao()) }
+    val repository: RaceRepository by lazy {
+        RaceRepository(database.raceRoundDao(), database.aiBrainDao())
+    }
     val preferences: LoggerPreferences by lazy { LoggerPreferences(this) }
     val ocrParser: RaceOcrParser by lazy { RaceOcrParser() }
     val aiScoringEngine: AiScoringEngine by lazy { AiScoringEngine() }

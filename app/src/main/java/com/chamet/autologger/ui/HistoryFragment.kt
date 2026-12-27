@@ -14,12 +14,15 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.chamet.autologger.ChametAutoLoggerApp
 import com.chamet.autologger.databinding.FragmentHistoryBinding
+import com.chamet.autologger.domain.model.AiBrainState
 import com.chamet.autologger.domain.model.RaceRound
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.snackbar.Snackbar
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Locale
 
 class HistoryFragment : Fragment() {
 
@@ -30,6 +33,7 @@ class HistoryFragment : Fragment() {
         get() = requireActivity().application as ChametAutoLoggerApp
 
     private var currentRounds: List<RaceRound> = emptyList()
+    private var currentBrain: AiBrainState = AiBrainState()
     private lateinit var adapter: HistoryAdapter
 
     override fun onCreateView(
@@ -61,37 +65,43 @@ class HistoryFragment : Fragment() {
                 Snackbar.make(binding.root, "No records to copy", Snackbar.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
-            val formatted = buildCopyAllText(currentRounds)
+            val formatted = buildExportText(currentRounds, currentBrain)
             copyTextToClipboard("ChametAutoLogger History", formatted)
             Snackbar.make(
                 binding.root,
-                "Copied ${currentRounds.size} record(s) to clipboard",
+                "Copied ${currentRounds.size} record(s) + AI Brain summary",
                 Snackbar.LENGTH_SHORT
             ).show()
         }
 
         binding.btnClearAll.setOnClickListener {
-            if (currentRounds.isEmpty()) {
-                Snackbar.make(binding.root, "History is already empty", Snackbar.LENGTH_SHORT).show()
+            if (currentRounds.isEmpty() && currentBrain.evaluatedCount == 0) {
+                Snackbar.make(binding.root, "History and AI Brain are already at defaults", Snackbar.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
             MaterialAlertDialogBuilder(requireContext())
-                .setTitle("Clear All Logs?")
-                .setMessage("This will permanently delete all ${currentRounds.size} logged race record(s).")
+                .setTitle("Reset AI Brain & Data?")
+                .setMessage(
+                    "This will permanently delete all ${currentRounds.size} logged race record(s) and reset all 6 learned AI weights back to defaults (40/24/16/8/7/5) with 0 evaluated rounds."
+                )
                 .setNegativeButton("Cancel", null)
-                .setPositiveButton("Clear All") { _, _ ->
+                .setPositiveButton("Reset All") { _, _ ->
                     viewLifecycleOwner.lifecycleScope.launch {
                         withContext(Dispatchers.IO) {
-                            app.repository.clearAllRounds()
+                            app.repository.resetAiBrainAndData()
                         }
                         app.sessionTracker.reset()
-                        Snackbar.make(binding.root, "All logs cleared", Snackbar.LENGTH_SHORT).show()
+                        Snackbar.make(
+                            binding.root,
+                            "AI Brain weights and race data reset",
+                            Snackbar.LENGTH_SHORT
+                        ).show()
                     }
                 }
                 .show()
         }
 
-        observeHistory()
+        observeHistoryAndBrain()
     }
 
     override fun onDestroyView() {
@@ -99,25 +109,52 @@ class HistoryFragment : Fragment() {
         super.onDestroyView()
     }
 
-    private fun observeHistory() {
+    private fun observeHistoryAndBrain() {
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                app.repository.observeAllRounds().collect { rounds ->
+                combine(
+                    app.repository.observeAllRounds(),
+                    app.repository.observeAiBrainState()
+                ) { rounds, brain ->
+                    rounds to brain
+                }.collect { (rounds, brain) ->
                     currentRounds = rounds
+                    currentBrain = brain
+
+                    bindBrainWeightsGrid(brain)
+
                     binding.txtHistoryCount.text = if (rounds.size == 1) {
                         "1 round logged"
                     } else {
                         "${rounds.size} rounds logged"
                     }
                     binding.btnCopyAll.isEnabled = rounds.isNotEmpty()
-                    binding.btnClearAll.isEnabled = rounds.isNotEmpty()
+                    binding.btnClearAll.isEnabled =
+                        rounds.isNotEmpty() || brain.evaluatedCount > 0
 
                     adapter.submitList(rounds)
-                    binding.txtPlainTextAll.text = buildCopyAllText(rounds)
+                    binding.txtPlainTextAll.text = buildExportText(rounds, brain)
                     renderDisplayMode()
                 }
             }
         }
+    }
+
+    private fun bindBrainWeightsGrid(brain: AiBrainState) {
+        binding.txtHistoryBrainSummary.text = String.format(
+            Locale.US,
+            "Acc: %.1f%% (%d/%d) • Streak: %d",
+            brain.accuracyPercent,
+            brain.correctCount,
+            brain.evaluatedCount,
+            brain.currentStreak
+        )
+        binding.txtWeightExact.text = String.format(Locale.US, "%.1f%%", brain.exactWeight)
+        binding.txtWeightSlot.text = String.format(Locale.US, "%.1f%%", brain.slotWeight)
+        binding.txtWeightTrack.text = String.format(Locale.US, "%.1f%%", brain.trackWeight)
+        binding.txtWeightH2h.text = String.format(Locale.US, "%.1f%%", brain.h2hWeight)
+        binding.txtWeightForm.text = String.format(Locale.US, "%.1f%%", brain.formWeight)
+        binding.txtWeightPos.text = String.format(Locale.US, "%.1f%%", brain.posWeight)
     }
 
     private fun renderDisplayMode() {
@@ -133,14 +170,33 @@ class HistoryFragment : Fragment() {
         }
     }
 
-    private fun buildCopyAllText(rounds: List<RaceRound>): String {
-        return rounds.mapIndexed { index, round ->
-            round.toCopyableText(rowNumber = index + 1)
-        }.joinToString("\n")
-    }
-
     private fun copyTextToClipboard(label: String, text: String) {
         val clipboard = requireContext().getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
+    }
+
+    companion object {
+        fun buildExportText(rounds: List<RaceRound>, brain: AiBrainState): String {
+            return buildString {
+                append("=== ChametAutoLogger Export ===\n")
+                append(
+                    String.format(
+                        Locale.US,
+                        "Total Records: %d | AI Accuracy: %.1f%% (%d/%d) | Streak: %d\n",
+                        rounds.size,
+                        brain.accuracyPercent,
+                        brain.correctCount,
+                        brain.evaluatedCount,
+                        brain.currentStreak
+                    )
+                )
+                append("Learned Weights: ${brain.toWeightsSummary()}\n")
+                append("------------------------------------------------------------\n")
+                rounds.forEachIndexed { index, round ->
+                    append(round.toCopyableText(rowNumber = index + 1))
+                    append("\n")
+                }
+            }.trimEnd()
+        }
     }
 }

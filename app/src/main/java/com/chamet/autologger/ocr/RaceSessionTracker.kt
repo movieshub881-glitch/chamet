@@ -2,6 +2,7 @@ package com.chamet.autologger.ocr
 
 import com.chamet.autologger.ai.AiPredictionResult
 import com.chamet.autologger.ai.AiScoringEngine
+import com.chamet.autologger.domain.model.AiBrainState
 import com.chamet.autologger.domain.model.RaceRound
 import com.chamet.autologger.domain.model.TrackType
 import com.chamet.autologger.domain.model.VehicleType
@@ -11,6 +12,7 @@ import java.util.Locale
 
 enum class FrameStatus {
     NO_RACE_DETECTED,
+    PENDING_CONSENSUS,
     LIVE_PREDICTION_READY,
     ROUND_LOGGED,
     ALREADY_LOGGED_DUPLICATE,
@@ -25,76 +27,82 @@ data class SessionFrameUpdate(
     val activeLineup: List<VehicleType>,
     val detectedWinner: VehicleType?,
     val prediction: AiPredictionResult?,
-    val loggedRound: RaceRound?
+    val loggedRound: RaceRound?,
+    val updatedBrainState: AiBrainState?,
+    val ocrConfidencePercent: Int,
+    val consensusInfo: String,
+    val rawOcrDebugText: String,
+    val cleanedOcrDebugText: String
 )
 
 class RaceSessionTracker(
-    private val aiEngine: AiScoringEngine = AiScoringEngine()
+    private val aiEngine: AiScoringEngine = AiScoringEngine(),
+    private val consensusBuffer: OcrConsensusBuffer = OcrConsensusBuffer(requiredConsecutiveFrames = 2)
 ) {
-    private var activeTrack: TrackType? = null
-    private var activeSlot: Int? = null
-    private var activeLineup: List<VehicleType> = emptyList()
     private var lastPrediction: AiPredictionResult? = null
     private var lastLoggedSignature: String? = null
     private var lastLoggedAtMillis: Long = 0L
 
+    private var currentTrack: TrackType? = null
+    private var currentSlot: Int? = null
+    private var currentLineup: List<VehicleType> = emptyList()
+
     fun processFrame(
         frame: ParsedOcrFrame,
         history: List<RaceRound>,
+        brainState: AiBrainState = AiBrainState(),
         isAutoCapture: Boolean,
+        bypassDebounce: Boolean = false,
         nowMillis: Long = System.currentTimeMillis()
     ): SessionFrameUpdate {
-        val incomingTrack = frame.trackType
-        val incomingSlot = frame.trackSlot
-        val incomingVehicles = frame.vehicles
-        val incomingWinner = frame.winner
+        val consensus = consensusBuffer.submit(frame, bypassDebounce = bypassDebounce)
 
-        // Reset round-logged lock when a genuinely new race lineup or track/slot appears without a winner
-        if (incomingWinner == null) {
-            val lineupChanged = incomingVehicles.size == 3 &&
-                activeLineup.size == 3 &&
-                incomingVehicles.toSet() != activeLineup.toSet()
-            val trackChanged = incomingTrack != null && activeTrack != null && incomingTrack != activeTrack
-            val slotChanged = incomingSlot != null && activeSlot != null && incomingSlot != activeSlot
+        // Reset round dedup lock when a new race lineup or track/slot gets confirmed without a winner
+        if (frame.winner == null) {
+            val newTrack = consensus.confirmedTrack
+            val newSlot = consensus.confirmedSlot
+            val newLineup = consensus.confirmedLineup
+
+            val lineupChanged = newLineup.size == 3 &&
+                currentLineup.size == 3 &&
+                newLineup.toSet() != currentLineup.toSet()
+            val trackChanged = newTrack != null && currentTrack != null && newTrack != currentTrack
+            val slotChanged = newSlot != null && currentSlot != null && newSlot != currentSlot
             if (lineupChanged || trackChanged || slotChanged) {
                 lastLoggedSignature = null
             }
         }
 
-        if (incomingTrack != null) {
-            activeTrack = incomingTrack
-        }
-        if (incomingSlot != null && incomingSlot in 1..3) {
-            activeSlot = incomingSlot
-        }
-        if (incomingVehicles.size == 3) {
-            activeLineup = incomingVehicles
-        } else if (incomingVehicles.isNotEmpty() && activeLineup.size < 3) {
-            val merged = (activeLineup + incomingVehicles).distinct().take(3)
-            activeLineup = merged
+        if (consensus.confirmedTrack != null) currentTrack = consensus.confirmedTrack
+        if (consensus.confirmedSlot != null) currentSlot = consensus.confirmedSlot
+        if (consensus.confirmedLineup.size == 3) {
+            currentLineup = consensus.confirmedLineup
         }
 
-        // If winner was seen and lineup has 2 cars + winner missing from it, merge winner into lineup
-        if (incomingWinner != null && activeLineup.size == 2 && incomingWinner !in activeLineup) {
-            activeLineup = activeLineup + incomingWinner
+        // If winner detected when lineup has 2 vehicles and winner wasn't in them yet, complete it
+        if (frame.winner != null && currentLineup.size == 2 && frame.winner !in currentLineup) {
+            currentLineup = currentLineup + frame.winner
         }
 
-        val track = activeTrack
-        val slot = activeSlot
-        val lineup = activeLineup
+        val track = currentTrack
+        val slot = currentSlot
+        val lineup = currentLineup
+        val consensusLabel = buildConsensusInfo(consensus)
 
         val prediction = if (track != null && lineup.size == 3) {
             aiEngine.predict(
                 trackType = track,
                 trackSlot = slot ?: 1,
                 candidates = lineup,
-                history = history
+                history = history,
+                brainState = brainState
             ).also { lastPrediction = it }
         } else {
             null
         }
 
-        if (incomingWinner == null) {
+        if (frame.winner == null) {
+            val hasUnconfirmedCandidate = frame.trackType != null || frame.trackSlot != null || frame.vehicles.isNotEmpty()
             return when {
                 prediction != null -> SessionFrameUpdate(
                     status = FrameStatus.LIVE_PREDICTION_READY,
@@ -104,58 +112,210 @@ class RaceSessionTracker(
                     activeLineup = lineup,
                     detectedWinner = null,
                     prediction = prediction,
-                    loggedRound = null
+                    loggedRound = null,
+                    updatedBrainState = null,
+                    ocrConfidencePercent = consensus.confidencePercent,
+                    consensusInfo = consensusLabel,
+                    rawOcrDebugText = frame.rawText,
+                    cleanedOcrDebugText = frame.debugSummary
                 )
-                track != null || lineup.isNotEmpty() -> SessionFrameUpdate(
-                    status = FrameStatus.WAITING_FOR_MISSING_FIELDS,
-                    statusMessage = buildMissingHint(track, slot, lineup, null),
+                hasUnconfirmedCandidate -> SessionFrameUpdate(
+                    status = FrameStatus.PENDING_CONSENSUS,
+                    statusMessage = "Verifying OCR ($consensusLabel)...",
                     activeTrack = track,
                     activeSlot = slot,
                     activeLineup = lineup,
                     detectedWinner = null,
                     prediction = null,
-                    loggedRound = null
+                    loggedRound = null,
+                    updatedBrainState = null,
+                    ocrConfidencePercent = consensus.confidencePercent,
+                    consensusInfo = consensusLabel,
+                    rawOcrDebugText = frame.rawText,
+                    cleanedOcrDebugText = frame.debugSummary
                 )
                 else -> SessionFrameUpdate(
                     status = FrameStatus.NO_RACE_DETECTED,
                     statusMessage = "No race screen detected",
-                    activeTrack = null,
-                    activeSlot = null,
-                    activeLineup = emptyList(),
+                    activeTrack = track,
+                    activeSlot = slot,
+                    activeLineup = lineup,
                     detectedWinner = null,
-                    prediction = null,
-                    loggedRound = null
+                    prediction = prediction,
+                    loggedRound = null,
+                    updatedBrainState = null,
+                    ocrConfidencePercent = consensus.confidencePercent,
+                    consensusInfo = consensusLabel,
+                    rawOcrDebugText = frame.rawText,
+                    cleanedOcrDebugText = frame.debugSummary
                 )
             }
         }
 
-        // Winner detected: check if we have complete Track + Slot + 3 Vehicles
+        // Winner detected: require complete Track + Slot + 3 Vehicles
         if (track == null || slot == null || slot !in 1..3 || lineup.size != 3) {
             return SessionFrameUpdate(
                 status = FrameStatus.WAITING_FOR_MISSING_FIELDS,
-                statusMessage = buildMissingHint(track, slot, lineup, incomingWinner),
+                statusMessage = buildMissingHint(track, slot, lineup, frame.winner),
                 activeTrack = track,
                 activeSlot = slot,
                 activeLineup = lineup,
-                detectedWinner = incomingWinner,
+                detectedWinner = frame.winner,
                 prediction = prediction,
-                loggedRound = null
+                loggedRound = null,
+                updatedBrainState = null,
+                ocrConfidencePercent = consensus.confidencePercent,
+                consensusInfo = consensusLabel,
+                rawOcrDebugText = frame.rawText,
+                cleanedOcrDebugText = frame.debugSummary
             )
         }
 
-        val signature = "${track.name}-$slot-${lineup.joinToString(",") { it.name }}-${incomingWinner.name}"
+        return commitRoundAndLearn(
+            track = track,
+            slot = slot,
+            lineup = lineup,
+            winner = frame.winner,
+            prediction = prediction,
+            brainState = brainState,
+            isAutoCapture = isAutoCapture,
+            bypassDedup = false,
+            consensusPercent = consensus.confidencePercent,
+            consensusInfo = consensusLabel,
+            rawText = frame.rawText,
+            cleanedText = frame.debugSummary,
+            nowMillis = nowMillis
+        )
+    }
+
+    fun applyManualOverride(
+        track: TrackType? = null,
+        slot: Int? = null,
+        lineup: List<VehicleType>? = null,
+        history: List<RaceRound>,
+        brainState: AiBrainState
+    ): SessionFrameUpdate {
+        consensusBuffer.applyManualOverride(track, slot, lineup)
+        if (track != null) currentTrack = track
+        if (slot != null && slot in 1..3) currentSlot = slot
+        if (lineup != null && lineup.size == 3) currentLineup = lineup
+
+        lastLoggedSignature = null
+
+        val activeT = currentTrack
+        val activeS = currentSlot
+        val activeL = currentLineup
+
+        val prediction = if (activeT != null && activeL.size == 3) {
+            aiEngine.predict(
+                trackType = activeT,
+                trackSlot = activeS ?: 1,
+                candidates = activeL,
+                history = history,
+                brainState = brainState
+            ).also { lastPrediction = it }
+        } else {
+            null
+        }
+
+        return SessionFrameUpdate(
+            status = if (prediction != null) FrameStatus.LIVE_PREDICTION_READY else FrameStatus.WAITING_FOR_MISSING_FIELDS,
+            statusMessage = if (prediction != null) {
+                "Manual Override • ${activeT!!.name}-${activeS ?: "?"}"
+            } else {
+                buildMissingHint(activeT, activeS, activeL, null)
+            },
+            activeTrack = activeT,
+            activeSlot = activeS,
+            activeLineup = activeL,
+            detectedWinner = null,
+            prediction = prediction,
+            loggedRound = null,
+            updatedBrainState = null,
+            ocrConfidencePercent = 100,
+            consensusInfo = "MANUAL",
+            rawOcrDebugText = "",
+            cleanedOcrDebugText = "Manual: ${activeT?.name ?: "--"}-${activeS ?: "?"} | ${activeL.joinToString(",") { it.name }}"
+        )
+    }
+
+    fun logManualWinner(
+        winner: VehicleType,
+        history: List<RaceRound>,
+        brainState: AiBrainState,
+        nowMillis: Long = System.currentTimeMillis()
+    ): SessionFrameUpdate? {
+        val track = currentTrack ?: return null
+        val slot = currentSlot ?: 1
+        val lineup = currentLineup
+        if (lineup.size != 3 || winner !in lineup) return null
+
+        val prediction = lastPrediction?.takeIf {
+            it.trackType == track && it.trackSlot == slot &&
+                it.predictions.map { p -> p.vehicle }.toSet() == lineup.toSet()
+        } ?: aiEngine.predict(track, slot, lineup, history, brainState)
+
+        return commitRoundAndLearn(
+            track = track,
+            slot = slot,
+            lineup = lineup,
+            winner = winner,
+            prediction = prediction,
+            brainState = brainState,
+            isAutoCapture = false,
+            bypassDedup = true,
+            consensusPercent = 100,
+            consensusInfo = "QUICK-LOG",
+            rawText = "",
+            cleanedText = "Quick-Log ${track.name}-$slot Win=${winner.name}",
+            nowMillis = nowMillis
+        )
+    }
+
+    private fun commitRoundAndLearn(
+        track: TrackType,
+        slot: Int,
+        lineup: List<VehicleType>,
+        winner: VehicleType,
+        prediction: AiPredictionResult?,
+        brainState: AiBrainState,
+        isAutoCapture: Boolean,
+        bypassDedup: Boolean,
+        consensusPercent: Int,
+        consensusInfo: String,
+        rawText: String,
+        cleanedText: String,
+        nowMillis: Long
+    ): SessionFrameUpdate {
+        val signature = "${track.name}-$slot-${lineup.joinToString(",") { it.name }}-${winner.name}"
         val withinCooldown = (nowMillis - lastLoggedAtMillis) < AUTO_DEDUP_COOLDOWN_MS
-        if (signature == lastLoggedSignature && (isAutoCapture || withinCooldown)) {
+
+        if (!bypassDedup && signature == lastLoggedSignature && (isAutoCapture || withinCooldown)) {
             return SessionFrameUpdate(
                 status = FrameStatus.ALREADY_LOGGED_DUPLICATE,
-                statusMessage = "Winner ${incomingWinner.name} already logged",
+                statusMessage = "Winner ${winner.name} already logged",
                 activeTrack = track,
                 activeSlot = slot,
                 activeLineup = lineup,
-                detectedWinner = incomingWinner,
+                detectedWinner = winner,
                 prediction = prediction,
-                loggedRound = null
+                loggedRound = null,
+                updatedBrainState = null,
+                ocrConfidencePercent = consensusPercent,
+                consensusInfo = consensusInfo,
+                rawOcrDebugText = rawText,
+                cleanedOcrDebugText = cleanedText
             )
+        }
+
+        val updatedBrain = if (prediction != null) {
+            aiEngine.updateAIBrain(
+                currentBrain = brainState,
+                prediction = prediction,
+                actualWinner = winner
+            )
+        } else {
+            null
         }
 
         val formattedTime = formatTimestamp(nowMillis)
@@ -168,7 +328,7 @@ class RaceSessionTracker(
             vehicle1 = lineup[0],
             vehicle2 = lineup[1],
             vehicle3 = lineup[2],
-            winner = incomingWinner,
+            winner = winner,
             predictedWinner = topPick?.vehicle,
             predictedWinPercent = topPick?.winProbabilityPercent
         )
@@ -178,23 +338,36 @@ class RaceSessionTracker(
 
         return SessionFrameUpdate(
             status = FrameStatus.ROUND_LOGGED,
-            statusMessage = "Logged ${track.name}-$slot • Winner: ${incomingWinner.name}",
+            statusMessage = "Logged ${track.name}-$slot • WIN: ${winner.name}",
             activeTrack = track,
             activeSlot = slot,
             activeLineup = lineup,
-            detectedWinner = incomingWinner,
+            detectedWinner = winner,
             prediction = prediction,
-            loggedRound = newRound
+            loggedRound = newRound,
+            updatedBrainState = updatedBrain,
+            ocrConfidencePercent = consensusPercent,
+            consensusInfo = consensusInfo,
+            rawOcrDebugText = rawText,
+            cleanedOcrDebugText = cleanedText
         )
     }
 
     fun reset() {
-        activeTrack = null
-        activeSlot = null
-        activeLineup = emptyList()
+        consensusBuffer.reset()
+        currentTrack = null
+        currentSlot = null
+        currentLineup = emptyList()
         lastPrediction = null
         lastLoggedSignature = null
         lastLoggedAtMillis = 0L
+    }
+
+    private fun buildConsensusInfo(c: ConsensusSnapshot): String {
+        val t = c.trackVotes.coerceAtMost(c.requiredVotes)
+        val s = c.slotVotes.coerceAtMost(c.requiredVotes)
+        val l = c.lineupVotes.coerceAtMost(c.requiredVotes)
+        return "T:$t/${c.requiredVotes} S:$s/${c.requiredVotes} C:$l/${c.requiredVotes}"
     }
 
     private fun buildMissingHint(

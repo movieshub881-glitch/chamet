@@ -95,6 +95,22 @@
                     android:text="@string/auto_capture_label"
                     android:textColor="@color/text_primary"
                     android:textSize="14sp" />
+
+                <com.google.android.material.switchmaterial.SwitchMaterial
+                    android:id="@+id/switchDebugOcr"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/debug_ocr_label"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="13sp" />
+
+                <com.google.android.material.switchmaterial.SwitchMaterial
+                    android:id="@+id/switchContrastPreprocess"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/contrast_preprocess_label"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="13sp" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
@@ -117,16 +133,26 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="Live OCR &amp; Overlay State"
+                    android:text="Live OCR &amp; Adaptive AI State"
                     android:textColor="@color/text_primary"
                     android:textSize="16sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/txtDashboardBrainStats"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:text="AI Accuracy: 0.0% | Streak: 0 | Evaluated: 0"
+                    android:textColor="@color/accent_amber"
+                    android:textSize="13sp"
                     android:textStyle="bold" />
 
                 <TextView
                     android:id="@+id/txtLiveRaceMeta"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="8dp"
+                    android:layout_marginTop="6dp"
                     android:text="No active race frame scanned yet."
                     android:textColor="@color/text_secondary"
                     android:textSize="13sp" />
@@ -143,7 +169,7 @@
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
-        <!-- Interactive Multi-Factor AI Predictor Card -->
+        <!-- Interactive Adaptive AI Predictor Sandbox Card -->
         <com.google.android.material.card.MaterialCardView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -162,16 +188,17 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="Multi-Factor AI Scoring Sandbox"
+                    android:text="Adaptive 6-Factor AI Sandbox"
                     android:textColor="@color/text_primary"
                     android:textSize="16sp"
                     android:textStyle="bold" />
 
                 <TextView
+                    android:id="@+id/txtSandboxWeightsSubtitle"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
-                    android:text="Test AI probabilities combining Track Affinity (32%), Track+Slot History (28%), Recent Momentum (18%), Slot &amp; H2H Matchup (12%), and Base Rating (10%)."
+                    android:text="Uses persisted self-learned weights across EXACT, SLOT, TRACK, H2H, FORM, and POS."
                     android:textColor="@color/text_secondary"
                     android:textSize="12sp" />
 

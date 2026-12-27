@@ -5,20 +5,46 @@ import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.TypeConverters
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
-    entities = [RaceRoundEntity::class],
-    version = 1,
+    entities = [RaceRoundEntity::class, AiBrainStateEntity::class],
+    version = 2,
     exportSchema = false
 )
 @TypeConverters(RaceTypeConverters::class)
 abstract class AppDatabase : RoomDatabase() {
 
     abstract fun raceRoundDao(): RaceRoundDao
+    abstract fun aiBrainDao(): AiBrainDao
 
     companion object {
         @Volatile
         private var INSTANCE: AppDatabase? = null
+
+        val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `ai_brain_state` (
+                        `id` INTEGER NOT NULL,
+                        `exactWeight` REAL NOT NULL,
+                        `slotWeight` REAL NOT NULL,
+                        `trackWeight` REAL NOT NULL,
+                        `h2hWeight` REAL NOT NULL,
+                        `formWeight` REAL NOT NULL,
+                        `posWeight` REAL NOT NULL,
+                        `evaluatedCount` INTEGER NOT NULL,
+                        `correctCount` INTEGER NOT NULL,
+                        `currentStreak` INTEGER NOT NULL,
+                        `bestStreak` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
 
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
@@ -27,6 +53,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "chamet_auto_logger.db"
                 )
+                    .addMigrations(MIGRATION_1_2)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { INSTANCE = it }

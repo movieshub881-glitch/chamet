@@ -27,6 +27,28 @@ enum class VehicleType(
     SUPER("SUPER", 0.66)
 }
 
+data class AiBrainState(
+    val exactWeight: Double = 40.0,
+    val slotWeight: Double = 24.0,
+    val trackWeight: Double = 16.0,
+    val h2hWeight: Double = 8.0,
+    val formWeight: Double = 7.0,
+    val posWeight: Double = 5.0,
+    val evaluatedCount: Int = 0,
+    val correctCount: Int = 0,
+    val currentStreak: Int = 0,
+    val bestStreak: Int = 0
+) {
+    val accuracyPercent: Double
+        get() = if (evaluatedCount == 0) 0.0 else (correctCount * 100.0) / evaluatedCount
+
+    fun toWeightsSummary(): String =
+        "EXACT ${fmt(exactWeight)} | SLOT ${fmt(slotWeight)} | TRACK ${fmt(trackWeight)} | " +
+            "H2H ${fmt(h2hWeight)} | FORM ${fmt(formWeight)} | POS ${fmt(posWeight)}"
+
+    private fun fmt(v: Double): String = String.format(java.util.Locale.US, "%.1f%%", v)
+}
+
 data class RaceRound(
     val id: Long = 0L,
     val timestampMillis: Long,
@@ -48,7 +70,7 @@ data class RaceRound(
 
     fun toCopyableText(rowNumber: Int? = null): String {
         val prefix = if (rowNumber != null) "#$rowNumber | " else ""
-        return "${prefix}$formattedTimestamp | Track: ${trackType.name} Slot $trackSlot | " +
-            "Cars: ${vehicle1.name}, ${vehicle2.name}, ${vehicle3.name} | Winner: ${winner.name}"
+        return "${prefix}$formattedTimestamp | ${trackType.name} Slot $trackSlot | " +
+            "${vehicle1.name}, ${vehicle2.name}, ${vehicle3.name} | WINNER: ${winner.name}"
     }
 }

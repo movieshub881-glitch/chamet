@@ -32,16 +32,20 @@ class MainActivity : AppCompatActivity() {
                     showFragment(HistoryFragment(), TAG_HISTORY)
                     true
                 }
+                R.id.nav_insights -> {
+                    showFragment(InsightsFragment(), TAG_INSIGHTS)
+                    true
+                }
                 else -> false
             }
         }
 
         if (savedInstanceState == null) {
             val startTab = intent?.getStringExtra(EXTRA_OPEN_TAB)
-            if (startTab == TAB_HISTORY) {
-                binding.bottomNav.selectedItemId = R.id.nav_history
-            } else {
-                binding.bottomNav.selectedItemId = R.id.nav_dashboard
+            when (startTab) {
+                TAB_HISTORY -> binding.bottomNav.selectedItemId = R.id.nav_history
+                TAB_INSIGHTS -> binding.bottomNav.selectedItemId = R.id.nav_insights
+                else -> binding.bottomNav.selectedItemId = R.id.nav_dashboard
             }
         }
 
@@ -50,8 +54,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        if (intent.getStringExtra(EXTRA_OPEN_TAB) == TAB_HISTORY) {
-            binding.bottomNav.selectedItemId = R.id.nav_history
+        when (intent.getStringExtra(EXTRA_OPEN_TAB)) {
+            TAB_HISTORY -> binding.bottomNav.selectedItemId = R.id.nav_history
+            TAB_INSIGHTS -> binding.bottomNav.selectedItemId = R.id.nav_insights
         }
     }
 
@@ -76,8 +81,10 @@ class MainActivity : AppCompatActivity() {
         const val EXTRA_OPEN_TAB = "extra_open_tab"
         const val TAB_DASHBOARD = "dashboard"
         const val TAB_HISTORY = "history"
+        const val TAB_INSIGHTS = "insights"
 
         private const val TAG_DASHBOARD = "tag_dashboard"
         private const val TAG_HISTORY = "tag_history"
+        private const val TAG_INSIGHTS = "tag_insights"
     }
 }

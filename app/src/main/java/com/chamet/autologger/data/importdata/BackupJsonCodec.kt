@@ -1,0 +1,516 @@
+package com.chamet.autologger.data.importdata
+
+import com.chamet.autologger.domain.model.AiBrainState
+import com.chamet.autologger.domain.model.RaceRound
+import com.chamet.autologger.domain.model.TrackType
+import com.chamet.autologger.domain.model.VehicleType
+import com.chamet.autologger.ocr.FuzzyMatcher
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+data class ChametBackupPayload(
+    val schemaVersion: Int,
+    val exportedAtMillis: Long,
+    val exportedAt: String,
+    val brainState: AiBrainState?,
+    val rounds: List<RaceRound>
+)
+
+sealed class BackupParseResult {
+    data class Success(val payload: ChametBackupPayload) : BackupParseResult()
+    data class Failure(val reason: String) : BackupParseResult()
+}
+
+/**
+ * Zero-dependency pure Kotlin JSON serializer/parser for full DB + AI brain backup and restore.
+ * Works identically on Android devices and JVM unit tests.
+ */
+object BackupJsonCodec {
+
+    const val BACKUP_FORMAT = "chamet_auto_logger_backup"
+    const val SCHEMA_VERSION = 1
+
+    private val DISPLAY_TIME_FORMATTER: DateTimeFormatter =
+        DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", Locale.US)
+
+    fun serializeBackup(
+        rounds: List<RaceRound>,
+        brainState: AiBrainState,
+        exportedAtMillis: Long = System.currentTimeMillis()
+    ): String {
+        val exportedAt = formatTimestamp(exportedAtMillis)
+        val orderedRounds = rounds.sortedBy { it.timestampMillis }
+        return buildString {
+            append("{\n")
+            appendJsonField("format", BACKUP_FORMAT, indent = 2, comma = true)
+            appendJsonField("schemaVersion", SCHEMA_VERSION, indent = 2, comma = true)
+            appendJsonField("exportedAtMillis", exportedAtMillis, indent = 2, comma = true)
+            appendJsonField("exportedAt", exportedAt, indent = 2, comma = true)
+
+            append("  \"brainState\": {\n")
+            appendJsonField("exactWeight", brainState.exactWeight, indent = 4, comma = true)
+            appendJsonField("slotWeight", brainState.slotWeight, indent = 4, comma = true)
+            appendJsonField("trackWeight", brainState.trackWeight, indent = 4, comma = true)
+            appendJsonField("h2hWeight", brainState.h2hWeight, indent = 4, comma = true)
+            appendJsonField("formWeight", brainState.formWeight, indent = 4, comma = true)
+            appendJsonField("posWeight", brainState.posWeight, indent = 4, comma = true)
+            appendJsonField("evaluatedCount", brainState.evaluatedCount, indent = 4, comma = true)
+            appendJsonField("correctCount", brainState.correctCount, indent = 4, comma = true)
+            appendJsonField("currentStreak", brainState.currentStreak, indent = 4, comma = true)
+            appendJsonField("bestStreak", brainState.bestStreak, indent = 4, comma = false)
+            append("  },\n")
+
+            append("  \"rounds\": [")
+            if (orderedRounds.isEmpty()) {
+                append("]\n")
+            } else {
+                append("\n")
+                orderedRounds.forEachIndexed { index, r ->
+                    val trailingComma = if (index < orderedRounds.lastIndex) "," else ""
+                    append("    {\n")
+                    appendJsonField("timestampMillis", r.timestampMillis, indent = 6, comma = true)
+                    appendJsonField("formattedTimestamp", r.formattedTimestamp, indent = 6, comma = true)
+                    appendJsonField("trackType", r.trackType.name, indent = 6, comma = true)
+                    appendJsonField("trackSlot", r.trackSlot, indent = 6, comma = true)
+                    appendJsonField("vehicle1", r.vehicle1.name, indent = 6, comma = true)
+                    appendJsonField("vehicle2", r.vehicle2.name, indent = 6, comma = true)
+                    appendJsonField("vehicle3", r.vehicle3.name, indent = 6, comma = true)
+                    appendJsonField("winner", r.winner.name, indent = 6, comma = true)
+                    appendJsonField("predictedWinner", r.predictedWinner?.name, indent = 6, comma = true)
+                    appendJsonField("predictedWinPercent", r.predictedWinPercent, indent = 6, comma = true)
+                    appendJsonField("predictionDetails", r.predictionDetails, indent = 6, comma = true)
+                    appendJsonField("hitMissStatus", r.hitMissStatus, indent = 6, comma = false)
+                    append("    }$trailingComma\n")
+                }
+                append("  ]\n")
+            }
+            append("}")
+        }
+    }
+
+    fun parseBackup(rawJson: String): BackupParseResult {
+        val trimmed = rawJson.trim()
+        if (trimmed.isEmpty()) {
+            return BackupParseResult.Failure("JSON input is empty.")
+        }
+
+        val parsed: Any? = try {
+            MiniJsonParser(trimmed).parseValue()
+        } catch (e: IllegalArgumentException) {
+            return BackupParseResult.Failure("Invalid JSON syntax: ${e.message}")
+        }
+
+        val rawRoundMaps: List<Map<String, Any?>>
+        var parsedBrain: AiBrainState? = null
+        var schemaVersion = SCHEMA_VERSION
+        var exportedAtMillis = 0L
+        var exportedAt = ""
+
+        when (parsed) {
+            is Map<*, *> -> {
+                @Suppress("UNCHECKED_CAST")
+                val root = parsed as Map<String, Any?>
+                schemaVersion = root["schemaVersion"].asIntOrNull() ?: SCHEMA_VERSION
+                exportedAtMillis = root["exportedAtMillis"].asLongOrNull() ?: 0L
+                exportedAt = root["exportedAt"]?.toString().orEmpty()
+
+                val brainObj = root["brainState"] ?: root["brain"] ?: root["weights"]
+                if (brainObj is Map<*, *>) {
+                    @Suppress("UNCHECKED_CAST")
+                    parsedBrain = parseBrainState(brainObj as Map<String, Any?>)
+                }
+
+                val roundsObj = root["rounds"] ?: root["records"] ?: root["history"] ?: root["data"]
+                rawRoundMaps = when (roundsObj) {
+                    is List<*> -> roundsObj.filterIsInstance<Map<String, Any?>>()
+                    null -> {
+                        // Single round object fallback
+                        if (root.containsKey("trackType") || root.containsKey("track")) {
+                            listOf(root)
+                        } else {
+                            return BackupParseResult.Failure("Backup JSON does not contain a 'rounds' array.")
+                        }
+                    }
+                    else -> return BackupParseResult.Failure("Invalid 'rounds' field in JSON.")
+                }
+            }
+            is List<*> -> {
+                rawRoundMaps = parsed.filterIsInstance<Map<String, Any?>>()
+            }
+            else -> {
+                return BackupParseResult.Failure("Expected JSON object or array of race rounds.")
+            }
+        }
+
+        val nowFallback = System.currentTimeMillis()
+        val parsedRounds = mutableListOf<RaceRound>()
+        rawRoundMaps.forEachIndexed { index, map ->
+            val round = parseRoundMap(map, fallbackTimestampMillis = nowFallback + index * 1000L)
+            if (round != null) {
+                parsedRounds.add(round)
+            }
+        }
+
+        if (parsedRounds.isEmpty() && parsedBrain == null) {
+            return BackupParseResult.Failure("No valid race rounds or AI brain data found in JSON.")
+        }
+
+        return BackupParseResult.Success(
+            ChametBackupPayload(
+                schemaVersion = schemaVersion,
+                exportedAtMillis = exportedAtMillis,
+                exportedAt = exportedAt,
+                brainState = parsedBrain,
+                rounds = parsedRounds
+            )
+        )
+    }
+
+    private fun parseBrainState(map: Map<String, Any?>): AiBrainState {
+        return AiBrainState(
+            exactWeight = map["exactWeight"].asDoubleOrNull() ?: 40.0,
+            slotWeight = map["slotWeight"].asDoubleOrNull() ?: 24.0,
+            trackWeight = map["trackWeight"].asDoubleOrNull() ?: 16.0,
+            h2hWeight = map["h2hWeight"].asDoubleOrNull() ?: 8.0,
+            formWeight = map["formWeight"].asDoubleOrNull() ?: 7.0,
+            posWeight = map["posWeight"].asDoubleOrNull() ?: 5.0,
+            evaluatedCount = (map["evaluatedCount"].asIntOrNull() ?: 0).coerceAtLeast(0),
+            correctCount = (map["correctCount"].asIntOrNull() ?: 0).coerceAtLeast(0),
+            currentStreak = (map["currentStreak"].asIntOrNull() ?: 0).coerceAtLeast(0),
+            bestStreak = (map["bestStreak"].asIntOrNull() ?: 0).coerceAtLeast(0)
+        )
+    }
+
+    private fun parseRoundMap(
+        map: Map<String, Any?>,
+        fallbackTimestampMillis: Long
+    ): RaceRound? {
+        val rawTrack = (map["trackType"] ?: map["track"] ?: map["trackName"])?.toString()
+            ?: return null
+        val trackType = resolveTrackType(rawTrack) ?: return null
+
+        val rawSlot = map["trackSlot"] ?: map["slot"]
+        val trackSlot = rawSlot.asIntOrNull()?.coerceIn(1, 3)
+            ?: RaceLogImporter.extractSlotFromText(rawTrack)
+            ?: 1
+
+        val vehicles: List<VehicleType> = when {
+            map["vehicle1"] != null && map["vehicle2"] != null && map["vehicle3"] != null -> {
+                val v1 = resolveVehicleType(map["vehicle1"].toString())
+                val v2 = resolveVehicleType(map["vehicle2"].toString())
+                val v3 = resolveVehicleType(map["vehicle3"].toString())
+                if (v1 != null && v2 != null && v3 != null) listOf(v1, v2, v3) else emptyList()
+            }
+            map["lineup"] is List<*> -> {
+                (map["lineup"] as List<*>).mapNotNull { resolveVehicleType(it?.toString().orEmpty()) }
+            }
+            map["lineup"] is String -> {
+                RaceLogImporter.parseLineupText(map["lineup"].toString())
+            }
+            else -> emptyList()
+        }
+        if (vehicles.size < 3) return null
+
+        val winner = resolveVehicleType((map["winner"] ?: map["actualWinner"])?.toString().orEmpty())
+            ?: return null
+
+        val rawTsMillis = map["timestampMillis"].asLongOrNull()
+        val rawFormatted = (map["formattedTimestamp"] ?: map["timestamp"] ?: map["date"])?.toString()
+        val parsedTs = when {
+            rawTsMillis != null && rawTsMillis > 0L -> rawTsMillis
+            !rawFormatted.isNullOrBlank() -> RaceLogImporter.parseTimestampToMillis(rawFormatted)?.millis
+                ?: fallbackTimestampMillis
+            else -> fallbackTimestampMillis
+        }
+        val formattedTimestamp = if (!rawFormatted.isNullOrBlank()) {
+            rawFormatted
+        } else {
+            formatTimestamp(parsedTs)
+        }
+
+        val predictedWinner = (map["predictedWinner"] ?: map["aiPick"])?.toString()
+            ?.let { resolveVehicleType(it) }
+        val predictedWinPercent = map["predictedWinPercent"].asDoubleOrNull()
+        val predictionDetails = map["predictionDetails"]?.toString().orEmpty()
+        val hitMissStatus = map["hitMissStatus"]?.toString()?.takeIf { it.isNotBlank() }
+            ?: if (predictedWinner != null) {
+                if (predictedWinner == winner) "HIT" else "MISS"
+            } else {
+                "N/A"
+            }
+
+        return RaceRound(
+            id = 0L,
+            timestampMillis = parsedTs,
+            formattedTimestamp = formattedTimestamp,
+            trackType = trackType,
+            trackSlot = trackSlot,
+            vehicle1 = vehicles[0],
+            vehicle2 = vehicles[1],
+            vehicle3 = vehicles[2],
+            winner = winner,
+            predictedWinner = predictedWinner,
+            predictedWinPercent = predictedWinPercent,
+            predictionDetails = predictionDetails,
+            hitMissStatus = hitMissStatus
+        )
+    }
+
+    private fun resolveTrackType(raw: String): TrackType? {
+        val clean = raw.trim().uppercase(Locale.US)
+        TrackType.entries.firstOrNull { it.name == clean }?.let { return it }
+        return FuzzyMatcher.extractPrioritizedTrack(raw)?.value ?: FuzzyMatcher.matchTrack(raw)?.value
+    }
+
+    private fun resolveVehicleType(raw: String): VehicleType? {
+        val clean = raw.trim().uppercase(Locale.US)
+        VehicleType.entries.firstOrNull { it.name == clean }?.let { return it }
+        return FuzzyMatcher.extractPrioritizedVehicles(raw).firstOrNull()?.value
+            ?: FuzzyMatcher.matchVehicle(raw)?.value
+    }
+
+    fun formatTimestamp(millis: Long): String {
+        return Instant.ofEpochMilli(millis)
+            .atZone(ZoneId.systemDefault())
+            .format(DISPLAY_TIME_FORMATTER)
+    }
+
+    private fun Any?.asDoubleOrNull(): Double? = when (this) {
+        is Number -> this.toDouble()
+        is String -> this.toDoubleOrNull()
+        else -> null
+    }
+
+    private fun Any?.asLongOrNull(): Long? = when (this) {
+        is Long -> this
+        is Number -> this.toLong()
+        is String -> this.toLongOrNull()
+        else -> null
+    }
+
+    private fun Any?.asIntOrNull(): Int? = when (this) {
+        is Int -> this
+        is Number -> this.toInt()
+        is String -> this.toIntOrNull()
+        else -> null
+    }
+
+    private fun StringBuilder.appendJsonField(
+        key: String,
+        value: Any?,
+        indent: Int,
+        comma: Boolean
+    ) {
+        repeat(indent) { append(' ') }
+        append('"')
+        appendEscapedJson(key)
+        append("\": ")
+        when (value) {
+            null -> append("null")
+            is Boolean, is Int, is Long, is Double -> append(value.toString())
+            else -> {
+                append('"')
+                appendEscapedJson(value.toString())
+                append('"')
+            }
+        }
+        if (comma) append(',')
+        append('\n')
+    }
+
+    private fun StringBuilder.appendEscapedJson(text: String) {
+        for (ch in text) {
+            when (ch) {
+                '\\' -> append("\\\\")
+                '"' -> append("\\\"")
+                '\n' -> append("\\n")
+                '\r' -> append("\\r")
+                '\t' -> append("\\t")
+                '\b' -> append("\\b")
+                '\u000C' -> append("\\f")
+                else -> {
+                    if (ch.code < 0x20) {
+                        append(String.format(Locale.US, "\\u%04x", ch.code))
+                    } else {
+                        append(ch)
+                    }
+                }
+            }
+        }
+    }
+
+    private class MiniJsonParser(private val input: String) {
+        private var pos = 0
+
+        fun parseValue(): Any? {
+            skipWhitespace()
+            if (pos >= input.length) throw IllegalArgumentException("Unexpected end of JSON")
+            val v = when (val ch = input[pos]) {
+                '{' -> parseObject()
+                '[' -> parseArray()
+                '"' -> parseString()
+                't', 'f' -> parseBoolean()
+                'n' -> parseNull()
+                '-', in '0'..'9' -> parseNumber()
+                else -> throw IllegalArgumentException("Unexpected character '$ch' at index $pos")
+            }
+            return v
+        }
+
+        private fun parseObject(): Map<String, Any?> {
+            expect('{')
+            val map = linkedMapOf<String, Any?>()
+            skipWhitespace()
+            if (peek() == '}') {
+                pos++
+                return map
+            }
+            while (true) {
+                skipWhitespace()
+                if (peek() != '"') {
+                    throw IllegalArgumentException("Expected string key at index $pos")
+                }
+                val key = parseString()
+                skipWhitespace()
+                expect(':')
+                val value = parseValue()
+                map[key] = value
+                skipWhitespace()
+                when (peek()) {
+                    ',' -> pos++
+                    '}' -> {
+                        pos++
+                        return map
+                    }
+                    else -> throw IllegalArgumentException("Expected ',' or '}' at index $pos")
+                }
+            }
+        }
+
+        private fun parseArray(): List<Any?> {
+            expect('[')
+            val list = mutableListOf<Any?>()
+            skipWhitespace()
+            if (peek() == ']') {
+                pos++
+                return list
+            }
+            while (true) {
+                val value = parseValue()
+                list.add(value)
+                skipWhitespace()
+                when (peek()) {
+                    ',' -> pos++
+                    ']' -> {
+                        pos++
+                        return list
+                    }
+                    else -> throw IllegalArgumentException("Expected ',' or ']' at index $pos")
+                }
+            }
+        }
+
+        private fun parseString(): String {
+            expect('"')
+            val sb = StringBuilder()
+            while (pos < input.length) {
+                val ch = input[pos++]
+                when (ch) {
+                    '"' -> return sb.toString()
+                    '\\' -> {
+                        if (pos >= input.length) throw IllegalArgumentException("Unterminated escape")
+                        when (val esc = input[pos++]) {
+                            '"' -> sb.append('"')
+                            '\\' -> sb.append('\\')
+                            '/' -> sb.append('/')
+                            'b' -> sb.append('\b')
+                            'f' -> sb.append('\u000C')
+                            'n' -> sb.append('\n')
+                            'r' -> sb.append('\r')
+                            't' -> sb.append('\t')
+                            'u' -> {
+                                if (pos + 4 > input.length) {
+                                    throw IllegalArgumentException("Invalid unicode escape")
+                                }
+                                val hex = input.substring(pos, pos + 4)
+                                val code = hex.toIntOrNull(16)
+                                    ?: throw IllegalArgumentException("Invalid unicode hex '$hex'")
+                                sb.append(code.toChar())
+                                pos += 4
+                            }
+                            else -> sb.append(esc)
+                        }
+                    }
+                    else -> sb.append(ch)
+                }
+            }
+            throw IllegalArgumentException("Unterminated string literal")
+        }
+
+        private fun parseBoolean(): Boolean {
+            return if (input.startsWith("true", pos)) {
+                pos += 4
+                true
+            } else if (input.startsWith("false", pos)) {
+                pos += 5
+                false
+            } else {
+                throw IllegalArgumentException("Invalid boolean at index $pos")
+            }
+        }
+
+        private fun parseNull(): Any? {
+            if (input.startsWith("null", pos)) {
+                pos += 4
+                return null
+            }
+            throw IllegalArgumentException("Invalid null literal at index $pos")
+        }
+
+        private fun parseNumber(): Number {
+            val start = pos
+            if (input[pos] == '-') pos++
+            while (pos < input.length && input[pos] in '0'..'9') pos++
+            var isFloat = false
+            if (pos < input.length && input[pos] == '.') {
+                isFloat = true
+                pos++
+                while (pos < input.length && input[pos] in '0'..'9') pos++
+            }
+            if (pos < input.length && (input[pos] == 'e' || input[pos] == 'E')) {
+                isFloat = true
+                pos++
+                if (pos < input.length && (input[pos] == '+' || input[pos] == '-')) pos++
+                while (pos < input.length && input[pos] in '0'..'9') pos++
+            }
+            val raw = input.substring(start, pos)
+            return if (isFloat) {
+                raw.toDoubleOrNull() ?: throw IllegalArgumentException("Invalid number '$raw'")
+            } else {
+                raw.toLongOrNull() ?: raw.toDoubleOrNull()
+                    ?: throw IllegalArgumentException("Invalid number '$raw'")
+            }
+        }
+
+        private fun skipWhitespace() {
+            while (pos < input.length && input[pos].isWhitespace()) {
+                pos++
+            }
+        }
+
+        private fun peek(): Char {
+            if (pos >= input.length) throw IllegalArgumentException("Unexpected end of JSON")
+            return input[pos]
+        }
+
+        private fun expect(expected: Char) {
+            if (pos >= input.length || input[pos] != expected) {
+                val actual = if (pos < input.length) input[pos].toString() else "EOF"
+                throw IllegalArgumentException("Expected '$expected' but found '$actual' at index $pos")
+            }
+            pos++
+        }
+    }
+}

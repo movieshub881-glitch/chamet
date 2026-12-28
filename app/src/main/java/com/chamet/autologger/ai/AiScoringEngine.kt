@@ -44,6 +44,41 @@ data class AiPredictionResult(
     val topPick: VehiclePrediction? get() = predictions.firstOrNull()
 }
 
+data class TrackInsight(
+    val trackType: TrackType,
+    val totalRounds: Int,
+    val bestVehicle: VehicleType?,
+    val bestVehicleWins: Int,
+    val bestVehicleAppearances: Int,
+    val winRatePercent: Double,
+    val priorTopVehicle: VehicleType,
+    val trackAiAccuracyPercent: Double?,
+    val evaluatedRounds: Int
+)
+
+data class FactorWeightInfo(
+    val key: String,
+    val label: String,
+    val weightPercent: Double,
+    val baselinePercent: Double
+) {
+    val deltaPercent: Double get() = weightPercent - baselinePercent
+}
+
+data class AiInsightsSummary(
+    val totalRounds: Int,
+    val evaluatedRounds: Int,
+    val aiAccuracyPercent: Double,
+    val currentWinStreak: Int,
+    val currentLossStreak: Int,
+    val bestWinStreak: Int,
+    val worstLossStreak: Int,
+    val bestPerformingFactor: FactorWeightInfo,
+    val mostImprovedFactor: FactorWeightInfo?,
+    val allFactorsSorted: List<FactorWeightInfo>,
+    val trackInsights: List<TrackInsight>
+)
+
 class AiScoringEngine(
     private val softmaxTemperature: Double = 0.16
 ) {
@@ -58,12 +93,21 @@ class AiScoringEngine(
         require(candidates.isNotEmpty()) { "Candidate vehicle list must not be empty" }
         val normalizedSlot = trackSlot.coerceIn(1, 3)
 
-        val orderedHistory = history.sortedByDescending { it.timestampMillis }
-        val exactRounds = orderedHistory.filter {
-            it.trackType == trackType && it.trackSlot == normalizedSlot
+        val orderedHistory = history.sortedWith(
+            compareByDescending<RaceRound> { it.timestampMillis }
+                .thenByDescending { it.id }
+        )
+        val weightedHistory = orderedHistory.mapIndexed { index, round ->
+            WeightedRound(
+                round = round,
+                weight = recencyWeightForIndex(index)
+            )
         }
-        val trackRounds = orderedHistory.filter { it.trackType == trackType }
-        val slotRounds = orderedHistory.filter { it.trackSlot == normalizedSlot }
+        val exactRounds = weightedHistory.filter {
+            it.round.trackType == trackType && it.round.trackSlot == normalizedSlot
+        }
+        val trackRounds = weightedHistory.filter { it.round.trackType == trackType }
+        val slotRounds = weightedHistory.filter { it.round.trackSlot == normalizedSlot }
 
         // Normalize 6 brain weights to proportions summing to 1.0
         val wExact = brainState.exactWeight / 100.0
@@ -78,31 +122,66 @@ class AiScoringEngine(
             val affinity = trackVehicleAffinity(trackType, vehicle)
             val priorWinRate = (0.18 + affinity * 0.28).coerceIn(0.15, 0.56)
 
-            // 1. EXACT: Track + Slot empirical win rate (Bayesian smoothed)
-            val exactApps = exactRounds.count { vehicle in it.lineup }
-            val exactWins = exactRounds.count { it.winner == vehicle }
-            val exactScore = (exactWins + EXACT_ALPHA * priorWinRate) / (exactApps + EXACT_ALPHA)
+            // 1. EXACT: Recency-weighted Track + Slot empirical win rate (Bayesian smoothed)
+            var exactApps = 0
+            var exactWins = 0
+            var weightedExactApps = 0.0
+            var weightedExactWins = 0.0
+            for (item in exactRounds) {
+                if (vehicle in item.round.lineup) {
+                    exactApps++
+                    weightedExactApps += item.weight
+                    if (item.round.winner == vehicle) {
+                        exactWins++
+                        weightedExactWins += item.weight
+                    }
+                }
+            }
+            val exactScore = (weightedExactWins + EXACT_ALPHA * priorWinRate) /
+                (weightedExactApps + EXACT_ALPHA)
 
-            // 2. SLOT: Win rate at this slot (1, 2, or 3) across races
-            val slotApps = slotRounds.count { vehicle in it.lineup }
-            val slotWins = slotRounds.count { it.winner == vehicle }
-            val slotScore = (slotWins + SLOT_ALPHA * priorWinRate) / (slotApps + SLOT_ALPHA)
+            // 2. SLOT: Recency-weighted win rate at this slot (1, 2, or 3) across races
+            var slotApps = 0
+            var slotWins = 0
+            var weightedSlotApps = 0.0
+            var weightedSlotWins = 0.0
+            for (item in slotRounds) {
+                if (vehicle in item.round.lineup) {
+                    slotApps++
+                    weightedSlotApps += item.weight
+                    if (item.round.winner == vehicle) {
+                        slotWins++
+                        weightedSlotWins += item.weight
+                    }
+                }
+            }
+            val slotScore = (weightedSlotWins + SLOT_ALPHA * priorWinRate) /
+                (weightedSlotApps + SLOT_ALPHA)
 
-            // 3. TRACK: Terrain affinity blended with track-wide historical performance
-            val trackApps = trackRounds.count { vehicle in it.lineup }
-            val trackWins = trackRounds.count { it.winner == vehicle }
-            val trackHistRate = (trackWins + TRACK_ALPHA * affinity) / (trackApps + TRACK_ALPHA)
+            // 3. TRACK: Terrain affinity blended with recency-weighted track-wide historical performance
+            var weightedTrackApps = 0.0
+            var weightedTrackWins = 0.0
+            for (item in trackRounds) {
+                if (vehicle in item.round.lineup) {
+                    weightedTrackApps += item.weight
+                    if (item.round.winner == vehicle) {
+                        weightedTrackWins += item.weight
+                    }
+                }
+            }
+            val trackHistRate = (weightedTrackWins + TRACK_ALPHA * affinity) /
+                (weightedTrackApps + TRACK_ALPHA)
             val trackScore = 0.55 * affinity + 0.45 * trackHistRate
 
-            // 4. H2H: Head-to-head matchup dominance against the other lineup opponents
+            // 4. H2H: Recency-weighted head-to-head matchup dominance against lineup opponents
             val opponents = candidates.filter { it != vehicle }
-            val h2hResult = computeHeadToHead(vehicle, opponents, orderedHistory)
+            val h2hResult = computeHeadToHead(vehicle, opponents, weightedHistory)
 
             // 5. FORM: Exponentially decayed recent global momentum (last 30 races)
             val formScore = computeRecentForm(vehicle, orderedHistory, priorWinRate)
 
-            // 6. POS: Lineup horizontal position (Car 1/2/3) win bias + vehicle base rating
-            val posScore = computePositionScore(posIndex, vehicle, orderedHistory)
+            // 6. POS: Recency-weighted lineup horizontal position (Car 1/2/3) win bias + base rating
+            val posScore = computePositionScore(posIndex, vehicle, weightedHistory)
 
             val factors = VehicleFactorScores(
                 exact = exactScore,
@@ -125,9 +204,11 @@ class AiScoringEngine(
             val reason = buildReasonBreakdown(
                 factors = factors,
                 exactApps = exactApps,
-                exactWins = exactWins,
+                weightedExactApps = weightedExactApps,
+                weightedExactWins = weightedExactWins,
                 slotApps = slotApps,
-                slotWins = slotWins,
+                weightedSlotApps = weightedSlotApps,
+                weightedSlotWins = weightedSlotWins,
                 h2hSamples = h2hResult.sharedRaces
             )
 
@@ -165,12 +246,15 @@ class AiScoringEngine(
         val topProb = predictions.firstOrNull()?.winProbabilityPercent ?: 0.0
         val secondProb = predictions.getOrNull(1)?.winProbabilityPercent ?: 0.0
         val margin = topProb - secondProb
+        val topPickExactApps = predictions.firstOrNull()?.exactAppearances ?: 0
 
-        val confidence = when {
-            trackRounds.size >= 10 && margin >= 10.0 -> "HIGH"
-            trackRounds.size >= 4 || margin >= 12.0 -> "MEDIUM"
-            else -> "BASE"
-        }
+        val confidence = calibrateConfidenceTier(
+            totalHistorySize = orderedHistory.size,
+            trackHistorySize = trackRounds.size,
+            exactHistorySize = exactRounds.size,
+            topPickExactApps = topPickExactApps,
+            probabilityMargin = margin
+        )
 
         return AiPredictionResult(
             trackType = trackType,
@@ -181,6 +265,23 @@ class AiScoringEngine(
             trackSpecificHistoryCount = trackRounds.size,
             confidenceLabel = confidence
         )
+    }
+
+    fun calibrateConfidenceTier(
+        totalHistorySize: Int,
+        trackHistorySize: Int,
+        exactHistorySize: Int,
+        topPickExactApps: Int,
+        probabilityMargin: Double
+    ): String {
+        return when {
+            totalHistorySize < 4 || probabilityMargin < 5.0 -> CONFIDENCE_LOW_SKIP
+            (exactHistorySize >= 5 || trackHistorySize >= 10 || (topPickExactApps >= 3 && trackHistorySize >= 6)) &&
+                probabilityMargin >= 10.0 -> CONFIDENCE_HIGH
+            (trackHistorySize >= 3 || exactHistorySize >= 2 || totalHistorySize >= 6) &&
+                probabilityMargin >= 5.0 -> CONFIDENCE_MEDIUM
+            else -> CONFIDENCE_LOW_SKIP
+        }
     }
 
     /**
@@ -335,22 +436,40 @@ class AiScoringEngine(
         return DoubleArray(n) { tenths[it] / 10.0 }
     }
 
+    private data class WeightedRound(val round: RaceRound, val weight: Double)
+
     private data class H2hResult(val score: Double, val sharedRaces: Int)
+
+    private fun recencyWeightForIndex(descendingIndex: Int): Double {
+        if (descendingIndex <= 0) return 1.0
+        return max(RECENCY_MIN_FLOOR, RECENCY_DECAY.pow(descendingIndex.toDouble()))
+    }
 
     private fun computeHeadToHead(
         vehicle: VehicleType,
         opponents: List<VehicleType>,
-        history: List<RaceRound>
+        weightedHistory: List<WeightedRound>
     ): H2hResult {
         if (opponents.isEmpty()) return H2hResult(0.5, 0)
-        var totalShared = 0
+        var totalSharedCount = 0
         val rates = opponents.map { opp ->
-            val shared = history.filter { vehicle in it.lineup && opp in it.lineup }
-            totalShared += shared.size
-            val winsOverOpp = shared.count { it.winner == vehicle }
-            (winsOverOpp + 2.0 * 0.5) / (shared.size + 4.0)
+            var sharedCount = 0
+            var weightedShared = 0.0
+            var weightedWinsOverOpp = 0.0
+            for (item in weightedHistory) {
+                val lineup = item.round.lineup
+                if (vehicle in lineup && opp in lineup) {
+                    sharedCount++
+                    weightedShared += item.weight
+                    if (item.round.winner == vehicle) {
+                        weightedWinsOverOpp += item.weight
+                    }
+                }
+            }
+            totalSharedCount += sharedCount
+            (weightedWinsOverOpp + 2.0 * 0.5) / (weightedShared + 4.0)
         }
-        return H2hResult(rates.average(), totalShared)
+        return H2hResult(rates.average(), totalSharedCount)
     }
 
     private fun computeRecentForm(
@@ -375,13 +494,17 @@ class AiScoringEngine(
     private fun computePositionScore(
         posIndex: Int,
         vehicle: VehicleType,
-        history: List<RaceRound>
+        weightedHistory: List<WeightedRound>
     ): Double {
-        val total = history.size
-        val posWins = history.count { round ->
-            round.lineup.getOrNull(posIndex) == round.winner
+        var weightedTotal = 0.0
+        var weightedPosWins = 0.0
+        for (item in weightedHistory) {
+            weightedTotal += item.weight
+            if (item.round.lineup.getOrNull(posIndex) == item.round.winner) {
+                weightedPosWins += item.weight
+            }
         }
-        val posWinRate = (posWins + 3.0 * 0.333) / (total + 3.0)
+        val posWinRate = (weightedPosWins + 3.0 * 0.333) / (weightedTotal + 3.0)
         return 0.45 * posWinRate + 0.55 * vehicle.baseScore
     }
 
@@ -399,18 +522,20 @@ class AiScoringEngine(
     private fun buildReasonBreakdown(
         factors: VehicleFactorScores,
         exactApps: Int,
-        exactWins: Int,
+        weightedExactApps: Double,
+        weightedExactWins: Double,
         slotApps: Int,
-        slotWins: Int,
+        weightedSlotApps: Double,
+        weightedSlotWins: Double,
         h2hSamples: Int
     ): String {
-        val exactDisplayPct = if (exactApps > 0) {
-            ((exactWins.toDouble() / exactApps) * 100.0).roundToInt()
+        val exactDisplayPct = if (exactApps > 0 && weightedExactApps > 1e-9) {
+            ((weightedExactWins / weightedExactApps) * 100.0).roundToInt().coerceIn(0, 100)
         } else {
             (factors.exact * 100.0).roundToInt()
         }
-        val slotDisplayPct = if (slotApps > 0) {
-            ((slotWins.toDouble() / slotApps) * 100.0).roundToInt()
+        val slotDisplayPct = if (slotApps > 0 && weightedSlotApps > 1e-9) {
+            ((weightedSlotWins / weightedSlotApps) * 100.0).roundToInt().coerceIn(0, 100)
         } else {
             (factors.slot * 100.0).roundToInt()
         }
@@ -449,6 +574,130 @@ class AiScoringEngine(
         return TRACK_AFFINITY_MATRIX[track]?.get(vehicle) ?: 0.50
     }
 
+    fun computeInsights(
+        rounds: List<RaceRound>,
+        brainState: AiBrainState
+    ): AiInsightsSummary {
+        val chronological = rounds.sortedWith(
+            compareBy<RaceRound> { it.timestampMillis }
+                .thenBy { it.id }
+        )
+
+        val evaluatedFromRounds = chronological.filter {
+            it.hitMissStatus == "HIT" || it.hitMissStatus == "MISS"
+        }
+
+        var currentWinStreak: Int
+        var currentLossStreak = 0
+        var bestWinStreak = brainState.bestStreak
+        var worstLossStreak = 0
+        var runningLoss = 0
+
+        if (evaluatedFromRounds.isNotEmpty()) {
+            var runningWin = 0
+            for (r in evaluatedFromRounds) {
+                if (r.hitMissStatus == "HIT") {
+                    runningWin++
+                    runningLoss = 0
+                    if (runningWin > bestWinStreak) bestWinStreak = runningWin
+                } else {
+                    runningLoss++
+                    runningWin = 0
+                    if (runningLoss > worstLossStreak) worstLossStreak = runningLoss
+                }
+            }
+            currentWinStreak = if (brainState.currentStreak > 0) brainState.currentStreak else runningWin
+            currentLossStreak = if (currentWinStreak == 0) runningLoss else 0
+        } else {
+            currentWinStreak = brainState.currentStreak
+        }
+
+        val factorInfos = listOf(
+            FactorWeightInfo("exact", "EXACT", brainState.exactWeight, 40.0),
+            FactorWeightInfo("slot", "SLOT", brainState.slotWeight, 24.0),
+            FactorWeightInfo("track", "TRACK", brainState.trackWeight, 16.0),
+            FactorWeightInfo("h2h", "H2H", brainState.h2hWeight, 8.0),
+            FactorWeightInfo("form", "FORM", brainState.formWeight, 7.0),
+            FactorWeightInfo("pos", "POS", brainState.posWeight, 5.0)
+        )
+        val sortedFactors = factorInfos.sortedByDescending { it.weightPercent }
+        val bestFactor = sortedFactors.first()
+        val mostImproved = factorInfos
+            .filter { it.deltaPercent > 0.05 }
+            .maxByOrNull { it.deltaPercent }
+
+        val trackInsights = TrackType.entries.map { track ->
+            val trackRounds = chronological.filter { it.trackType == track }
+            val priorTopVehicle = VehicleType.entries.maxByOrNull {
+                trackVehicleAffinity(track, it)
+            } ?: VehicleType.SPORT
+
+            var bestVehicle: VehicleType? = null
+            var bestWins = 0
+            var bestApps = 0
+            var bestRate = -1.0
+
+            if (trackRounds.isNotEmpty()) {
+                for (vehicle in VehicleType.entries) {
+                    val apps = trackRounds.count { vehicle in it.lineup || it.winner == vehicle }
+                    if (apps == 0) continue
+                    val wins = trackRounds.count { it.winner == vehicle }
+                    val rate = wins.toDouble() / apps.toDouble()
+                    val isBetter = when {
+                        rate > bestRate + 1e-9 -> true
+                        abs(rate - bestRate) <= 1e-9 && wins > bestWins -> true
+                        abs(rate - bestRate) <= 1e-9 && wins == bestWins && apps > bestApps -> true
+                        abs(rate - bestRate) <= 1e-9 && wins == bestWins && apps == bestApps &&
+                            bestVehicle != null &&
+                            trackVehicleAffinity(track, vehicle) > trackVehicleAffinity(track, bestVehicle) -> true
+                        else -> false
+                    }
+                    if (isBetter) {
+                        bestVehicle = vehicle
+                        bestWins = wins
+                        bestApps = apps
+                        bestRate = rate
+                    }
+                }
+            }
+
+            val trackEval = trackRounds.filter {
+                it.hitMissStatus == "HIT" || it.hitMissStatus == "MISS"
+            }
+            val trackAcc = if (trackEval.isNotEmpty()) {
+                (trackEval.count { it.hitMissStatus == "HIT" } * 100.0) / trackEval.size
+            } else {
+                null
+            }
+
+            TrackInsight(
+                trackType = track,
+                totalRounds = trackRounds.size,
+                bestVehicle = bestVehicle,
+                bestVehicleWins = bestWins,
+                bestVehicleAppearances = bestApps,
+                winRatePercent = if (bestApps > 0) bestRate * 100.0 else 0.0,
+                priorTopVehicle = priorTopVehicle,
+                trackAiAccuracyPercent = trackAcc,
+                evaluatedRounds = trackEval.size
+            )
+        }
+
+        return AiInsightsSummary(
+            totalRounds = chronological.size,
+            evaluatedRounds = brainState.evaluatedCount,
+            aiAccuracyPercent = brainState.accuracyPercent,
+            currentWinStreak = currentWinStreak,
+            currentLossStreak = currentLossStreak,
+            bestWinStreak = bestWinStreak,
+            worstLossStreak = worstLossStreak,
+            bestPerformingFactor = bestFactor,
+            mostImprovedFactor = mostImproved,
+            allFactorsSorted = sortedFactors,
+            trackInsights = trackInsights
+        )
+    }
+
     private data class RawCandidateScore(
         val vehicle: VehicleType,
         val lineupPosition: Int,
@@ -462,11 +711,16 @@ class AiScoringEngine(
     companion object {
         const val DEFAULT_LEARNING_RATE = 1.2
         const val MIN_WEIGHT_FLOOR = 2.0
+        const val CONFIDENCE_HIGH = "HIGH"
+        const val CONFIDENCE_MEDIUM = "MEDIUM"
+        const val CONFIDENCE_LOW_SKIP = "LOW / SKIP"
 
         private const val EXACT_ALPHA = 2.5
         private const val SLOT_ALPHA = 3.0
         private const val TRACK_ALPHA = 3.0
         private const val MOMENTUM_DECAY = 0.90
+        private const val RECENCY_DECAY = 0.965
+        private const val RECENCY_MIN_FLOOR = 0.20
 
         private val TRACK_AFFINITY_MATRIX: Map<TrackType, Map<VehicleType, Double>> = mapOf(
             TrackType.HIGH to mapOf(

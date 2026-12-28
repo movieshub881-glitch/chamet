@@ -38,6 +38,7 @@ import androidx.lifecycle.lifecycleScope
 import com.chamet.autologger.ChametAutoLoggerApp
 import com.chamet.autologger.R
 import com.chamet.autologger.ai.AiPredictionResult
+import com.chamet.autologger.ai.AiScoringEngine
 import com.chamet.autologger.data.local.LoggerPreferences
 import com.chamet.autologger.domain.model.AiBrainState
 import com.chamet.autologger.domain.model.TrackType
@@ -1216,6 +1217,10 @@ class OverlayCaptureService : LifecycleService() {
         if (prediction == null || prediction.predictions.isEmpty()) {
             setTextIfChanged(txtTopPickBadge, "AI Prediction")
             setTextIfChanged(txtConfidenceBadge, "IDLE")
+            setTextColorIfChanged(
+                txtConfidenceBadge,
+                androidx.core.content.ContextCompat.getColor(this, R.color.accent_amber)
+            )
             setVisibilityIfChanged(txtPredEmpty, View.VISIBLE)
             setVisibilityIfChanged(predRow1, View.GONE)
             setVisibilityIfChanged(predRow2, View.GONE)
@@ -1231,6 +1236,15 @@ class OverlayCaptureService : LifecycleService() {
         }
         setTextIfChanged(txtTopPickBadge, pickText)
         setTextIfChanged(txtConfidenceBadge, "${prediction.confidenceLabel} (${prediction.totalHistoryCount})")
+        val badgeColor = when (prediction.confidenceLabel) {
+            AiScoringEngine.CONFIDENCE_HIGH ->
+                androidx.core.content.ContextCompat.getColor(this, R.color.accent_emerald)
+            AiScoringEngine.CONFIDENCE_MEDIUM ->
+                androidx.core.content.ContextCompat.getColor(this, R.color.accent_amber)
+            else ->
+                androidx.core.content.ContextCompat.getColor(this, R.color.accent_rose)
+        }
+        setTextColorIfChanged(txtConfidenceBadge, badgeColor)
         setVisibilityIfChanged(txtPredEmpty, View.GONE)
 
         val rows = listOf(
@@ -1259,6 +1273,12 @@ class OverlayCaptureService : LifecycleService() {
     private fun setTextIfChanged(view: TextView?, newText: CharSequence) {
         if (view != null && view.text?.toString() != newText.toString()) {
             view.text = newText
+        }
+    }
+
+    private fun setTextColorIfChanged(view: TextView?, newColor: Int) {
+        if (view != null && view.currentTextColor != newColor) {
+            view.setTextColor(newColor)
         }
     }
 

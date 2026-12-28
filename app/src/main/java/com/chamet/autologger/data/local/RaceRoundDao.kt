@@ -12,6 +12,9 @@ interface RaceRoundDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertRound(round: RaceRoundEntity): Long
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertRounds(rounds: List<RaceRoundEntity>): List<Long>
+
     @Query("SELECT * FROM race_rounds ORDER BY timestampMillis DESC, id DESC")
     fun observeAllRounds(): Flow<List<RaceRoundEntity>>
 

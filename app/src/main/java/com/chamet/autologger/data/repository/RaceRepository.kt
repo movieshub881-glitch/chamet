@@ -37,6 +37,23 @@ class RaceRepository(
     suspend fun insertRound(round: RaceRound): Long =
         dao.insertRound(RaceRoundEntity.fromDomain(round))
 
+    suspend fun importRounds(rounds: List<RaceRound>, updatedBrain: AiBrainState?) {
+        if (rounds.isNotEmpty()) {
+            dao.insertRounds(rounds.map { RaceRoundEntity.fromDomain(it) })
+        }
+        if (updatedBrain != null) {
+            aiBrainDao.upsertBrainState(AiBrainStateEntity.fromDomain(updatedBrain))
+        }
+    }
+
+    suspend fun replaceWithBackup(rounds: List<RaceRound>, brainState: AiBrainState?) {
+        dao.clearAll()
+        if (rounds.isNotEmpty()) {
+            dao.insertRounds(rounds.map { RaceRoundEntity.fromDomain(it) })
+        }
+        aiBrainDao.upsertBrainState(AiBrainStateEntity.fromDomain(brainState ?: AiBrainState()))
+    }
+
     suspend fun deleteRound(id: Long) {
         dao.deleteById(id)
     }

@@ -262,6 +262,53 @@
             app:strokeColor="@color/accent_rose" />
     </LinearLayout>
 
+    <!-- Data Import & JSON Backup Bar -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:orientation="horizontal">
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnImportData"
+            style="@style/Widget.Material3.Button.TonalButton"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:paddingHorizontal="6dp"
+            android:text="@string/btn_import_data"
+            android:textSize="11sp"
+            app:cornerRadius="10dp" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnExportJson"
+            style="@style/Widget.Material3.Button.OutlinedButton"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="6dp"
+            android:layout_weight="1"
+            android:paddingHorizontal="6dp"
+            android:text="@string/btn_export_json"
+            android:textColor="@color/accent_cyan"
+            android:textSize="11sp"
+            app:cornerRadius="10dp"
+            app:strokeColor="@color/accent_cyan" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnRestoreJson"
+            style="@style/Widget.Material3.Button.OutlinedButton"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="6dp"
+            android:layout_weight="1"
+            android:paddingHorizontal="6dp"
+            android:text="@string/btn_restore_json"
+            android:textColor="@color/accent_amber"
+            android:textSize="11sp"
+            app:cornerRadius="10dp"
+            app:strokeColor="@color/accent_amber" />
+    </LinearLayout>
+
     <com.google.android.material.switchmaterial.SwitchMaterial
         android:id="@+id/switchCardViewMode"
         android:layout_width="match_parent"

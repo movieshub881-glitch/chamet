@@ -52,7 +52,8 @@ object PodiumWinnerMatcher {
     fun matchWinningCard(
         colorBitmap: Bitmap,
         outcomeAnchorTopY: Int?,
-        strictVisualOnly: Boolean = false
+        strictVisualOnly: Boolean = false,
+        maskedRect: BitmapPreprocessor.MaskBounds? = null
     ): VisualPodiumMatch? {
         if (colorBitmap.isRecycled) return null
         val w = colorBitmap.width
@@ -64,14 +65,16 @@ object PodiumWinnerMatcher {
         return matchWinningCardInGrid(
             grid = ArrayPixelGrid(w, h, pixels),
             outcomeAnchorTopY = outcomeAnchorTopY,
-            strictVisualOnly = strictVisualOnly
+            strictVisualOnly = strictVisualOnly,
+            maskedRect = maskedRect
         )
     }
 
     fun matchWinningCardInGrid(
         grid: PixelGrid,
         outcomeAnchorTopY: Int?,
-        strictVisualOnly: Boolean = false
+        strictVisualOnly: Boolean = false,
+        maskedRect: BitmapPreprocessor.MaskBounds? = null
     ): VisualPodiumMatch? {
         val w = grid.width
         val h = grid.height
@@ -81,9 +84,9 @@ object PodiumWinnerMatcher {
         val effectiveAnchorY = anchorY ?: (h * 0.86f).toInt()
 
         val cardBand = if (anchorY != null) {
-            findThreeCardsBand(grid, anchorY = anchorY, broadFallback = false)
+            findThreeCardsBand(grid, anchorY = anchorY, broadFallback = false, maskedRect = maskedRect)
         } else {
-            findThreeCardsBand(grid, anchorY = effectiveAnchorY, broadFallback = true)
+            findThreeCardsBand(grid, anchorY = effectiveAnchorY, broadFallback = true, maskedRect = maskedRect)
         } ?: return null
 
         val (cy1, cy2, panelLeft, panelRight) = cardBand
@@ -98,7 +101,8 @@ object PodiumWinnerMatcher {
             cy2 = cy2,
             anchorY = effectiveAnchorY,
             panelLeft = panelLeft,
-            panelW = panelW
+            panelW = panelW,
+            maskedRect = maskedRect
         )
 
         val backdropOk = verifyDarkBluePodiumBackdrop(
@@ -107,7 +111,8 @@ object PodiumWinnerMatcher {
             bottomY = (discTop ?: effectiveAnchorY) - 4,
             panelLeft = panelLeft,
             panelW = panelW,
-            minRatio = if (strictVisualOnly) 0.58f else 0.45f
+            minRatio = if (strictVisualOnly) 0.58f else 0.45f,
+            maskedRect = maskedRect
         )
 
         if (strictVisualOnly) {
@@ -128,12 +133,14 @@ object PodiumWinnerMatcher {
         while (y < py2) {
             var x = px1
             while (x < px2) {
-                val pixel = grid.rgb(x, y)
-                val r = (pixel shr 16) and 0xFF
-                val g = (pixel shr 8) and 0xFF
-                val b = pixel and 0xFF
-                if (!isRoyalBluePodiumBackdrop(r, g, b)) {
-                    podiumPoints.add(FgPixel(x, y, r, g, b))
+                if (maskedRect?.contains(x, y) != true) {
+                    val pixel = grid.rgb(x, y)
+                    val r = (pixel shr 16) and 0xFF
+                    val g = (pixel shr 8) and 0xFF
+                    val b = pixel and 0xFF
+                    if (!isRoyalBluePodiumBackdrop(r, g, b)) {
+                        podiumPoints.add(FgPixel(x, y, r, g, b))
+                    }
                 }
                 x += step
             }
@@ -156,7 +163,7 @@ object PodiumWinnerMatcher {
             val cardRight = (panelLeft + (ci + 1) * cardWidth).toInt().coerceIn(cardLeft + 4, w)
             val cw = cardRight - cardLeft
 
-            val bgRgb = estimateCardBackgroundRgb(grid, cardLeft + 4, cy1, cardRight - 4, cy2)
+            val bgRgb = estimateCardBackgroundRgb(grid, cardLeft + 4, cy1, cardRight - 4, cy2, maskedRect)
             if (bgRgb == null) {
                 cardScores[ci] = 0.0
                 continue
@@ -171,6 +178,7 @@ object PodiumWinnerMatcher {
             val cardPoints = mutableListOf<FgPixel>()
             for (cy in iy1 until iy2) {
                 for (cx in ix1 until ix2) {
+                    if (maskedRect?.contains(cx, cy) == true) continue
                     val pixel = grid.rgb(cx, cy)
                     val r = (pixel shr 16) and 0xFF
                     val g = (pixel shr 8) and 0xFF
@@ -236,7 +244,8 @@ object PodiumWinnerMatcher {
     private fun findThreeCardsBand(
         grid: PixelGrid,
         anchorY: Int,
-        broadFallback: Boolean
+        broadFallback: Boolean,
+        maskedRect: BitmapPreprocessor.MaskBounds?
     ): CardBand? {
         val w = grid.width
         val h = grid.height
@@ -262,13 +271,15 @@ object PodiumWinnerMatcher {
                 val tx2 = ((ci + 1) * w / 3f - w * 0.02f).toInt().coerceIn(tx1 + 1, w)
                 var x = tx1
                 while (x < tx2) {
-                    val p = grid.rgb(x, y)
-                    val r = (p shr 16) and 0xFF
-                    val g = (p shr 8) and 0xFF
-                    val b = p and 0xFF
-                    thirdSteps[ci]++
-                    if (minOf(r, g, b) > 188 && maxOf(r, g, b) > 218) {
-                        thirdHits[ci]++
+                    if (maskedRect?.contains(x, y) != true) {
+                        val p = grid.rgb(x, y)
+                        val r = (p shr 16) and 0xFF
+                        val g = (p shr 8) and 0xFF
+                        val b = p and 0xFF
+                        thirdSteps[ci]++
+                        if (minOf(r, g, b) > 188 && maxOf(r, g, b) > 218) {
+                            thirdHits[ci]++
+                        }
                     }
                     x += xStep
                 }
@@ -319,13 +330,15 @@ object PodiumWinnerMatcher {
         var maxX = 0
         var x = 0
         while (x < w) {
-            val p = grid.rgb(x, probeY)
-            val r = (p shr 16) and 0xFF
-            val g = (p shr 8) and 0xFF
-            val b = p and 0xFF
-            if (minOf(r, g, b) > 188 && maxOf(r, g, b) > 218) {
-                if (x < minX) minX = x
-                if (x > maxX) maxX = x
+            if (maskedRect?.contains(x, probeY) != true) {
+                val p = grid.rgb(x, probeY)
+                val r = (p shr 16) and 0xFF
+                val g = (p shr 8) and 0xFF
+                val b = p and 0xFF
+                if (minOf(r, g, b) > 188 && maxOf(r, g, b) > 218) {
+                    if (x < minX) minX = x
+                    if (x > maxX) maxX = x
+                }
             }
             x += 2
         }
@@ -343,7 +356,8 @@ object PodiumWinnerMatcher {
         cy2: Int,
         anchorY: Int,
         panelLeft: Int,
-        panelW: Int
+        panelW: Int,
+        maskedRect: BitmapPreprocessor.MaskBounds?
     ): Int? {
         val w = grid.width
         val h = grid.height
@@ -360,13 +374,15 @@ object PodiumWinnerMatcher {
             var steps = 0
             var x = x1
             while (x < x2) {
-                val p = grid.rgb(x, y)
-                val r = (p shr 16) and 0xFF
-                val g = (p shr 8) and 0xFF
-                val b = p and 0xFF
-                steps++
-                if ((b >= 195 && g >= 145 && r <= 205) || (b >= 225 && g >= 200 && b >= r + 15)) {
-                    cyanHits++
+                if (maskedRect?.contains(x, y) != true) {
+                    val p = grid.rgb(x, y)
+                    val r = (p shr 16) and 0xFF
+                    val g = (p shr 8) and 0xFF
+                    val b = p and 0xFF
+                    steps++
+                    if ((b >= 195 && g >= 145 && r <= 205) || (b >= 225 && g >= 200 && b >= r + 15)) {
+                        cyanHits++
+                    }
                 }
                 x += xStep
             }
@@ -383,7 +399,8 @@ object PodiumWinnerMatcher {
         bottomY: Int,
         panelLeft: Int,
         panelW: Int,
-        minRatio: Float = 0.45f
+        minRatio: Float = 0.45f,
+        maskedRect: BitmapPreprocessor.MaskBounds?
     ): Boolean {
         val w = grid.width
         val h = grid.height
@@ -398,6 +415,7 @@ object PodiumWinnerMatcher {
         while (y < y2) {
             for (frac in floatArrayOf(0.12f, 0.18f, 0.24f, 0.76f, 0.82f, 0.88f)) {
                 val x = (panelLeft + panelW * frac).toInt().coerceIn(0, w - 1)
+                if (maskedRect?.contains(x, y) == true) continue
                 val p = grid.rgb(x, y)
                 val r = (p shr 16) and 0xFF
                 val g = (p shr 8) and 0xFF
@@ -417,7 +435,8 @@ object PodiumWinnerMatcher {
         x1: Int,
         y1: Int,
         x2: Int,
-        y2: Int
+        y2: Int,
+        maskedRect: BitmapPreprocessor.MaskBounds?
     ): Triple<Int, Int, Int>? {
         val safeX1 = x1.coerceIn(0, grid.width - 2)
         val safeX2 = x2.coerceIn(safeX1 + 2, grid.width - 1)
@@ -433,15 +452,17 @@ object PodiumWinnerMatcher {
         for (py in probeYs) {
             var x = safeX1
             while (x < safeX2) {
-                val p = grid.rgb(x, py)
-                val r = (p shr 16) and 0xFF
-                val g = (p shr 8) and 0xFF
-                val b = p and 0xFF
-                if (minOf(r, g, b) > 188) {
-                    sumR += r
-                    sumG += g
-                    sumB += b
-                    count++
+                if (maskedRect?.contains(x, py) != true) {
+                    val p = grid.rgb(x, py)
+                    val r = (p shr 16) and 0xFF
+                    val g = (p shr 8) and 0xFF
+                    val b = p and 0xFF
+                    if (minOf(r, g, b) > 188) {
+                        sumR += r
+                        sumG += g
+                        sumB += b
+                        count++
+                    }
                 }
                 x += 5
             }

@@ -14,6 +14,7 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.PixelFormat
 import android.graphics.Point
+import android.graphics.Rect
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.IBinder
@@ -52,7 +53,6 @@ import com.google.android.material.button.MaterialButton
 import com.google.android.material.switchmaterial.SwitchMaterial
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -76,6 +76,8 @@ class OverlayCaptureService : LifecycleService() {
     private var autoCaptureJob: Job? = null
     private val captureMutex = Mutex()
     private var isUpdatingSwitchesProgrammatically = false
+    private var lastNotificationSummary: String? = null
+    private var lastStatusDotResId: Int = 0
 
     // Overlay views
     private var bubbleContainer: View? = null
@@ -287,26 +289,7 @@ class OverlayCaptureService : LifecycleService() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val statusSummary = buildString {
-            append(if (currentState.isAutoCaptureEnabled) "Auto 3s ON" else "Tap bubble to scan")
-            append(
-                String.format(
-                    Locale.US,
-                    " • AI %.1f%%",
-                    currentState.brainState.accuracyPercent
-                )
-            )
-            currentState.prediction?.topPick?.let { top ->
-                append(
-                    String.format(
-                        Locale.US,
-                        " • %s %.1f%%",
-                        top.vehicle.name,
-                        top.winProbabilityPercent
-                    )
-                )
-            }
-        }
+        val statusSummary = buildNotificationSummary(currentState)
 
         return NotificationCompat.Builder(this, ChametAutoLoggerApp.CHANNEL_ID_OVERLAY)
             .setSmallIcon(R.drawable.ic_radar_bubble)
@@ -320,7 +303,31 @@ class OverlayCaptureService : LifecycleService() {
             .build()
     }
 
+    private fun buildNotificationSummary(state: OverlayServiceState): String = buildString {
+        append(if (state.isAutoCaptureEnabled) "Auto 3s ON" else "Tap bubble to scan")
+        append(
+            String.format(
+                Locale.US,
+                " • AI %.1f%%",
+                state.brainState.accuracyPercent
+            )
+        )
+        state.prediction?.topPick?.let { top ->
+            append(
+                String.format(
+                    Locale.US,
+                    " • %s %.1f%%",
+                    top.vehicle.name,
+                    top.winProbabilityPercent
+                )
+            )
+        }
+    }
+
     private fun updateNotification() {
+        val summary = buildNotificationSummary(OverlayStateBus.state.value)
+        if (summary == lastNotificationSummary) return
+        lastNotificationSummary = summary
         try {
             val nm = getSystemService(NotificationManager::class.java)
             nm?.notify(NOTIFICATION_ID, buildNotification())
@@ -462,20 +469,18 @@ class OverlayCaptureService : LifecycleService() {
         }
 
         captureMutex.withLock {
-            OverlayStateBus.update {
-                it.copy(isScanning = true, statusMessage = "Scanning screen...")
-            }
-            refreshOverlayUi()
-
             try {
                 val framesToScan = if (isAutoCapture) 1 else 2
                 var lastUpdate: SessionFrameUpdate? = null
 
                 for (pass in 1..framesToScan) {
-                    val rawBitmap = captureCleanFrameWithStaticRetry()
+                    val overlayBounds = withContext(Dispatchers.Main) {
+                        getVisibleOverlayScreenRect()
+                    }
+                    val rawBitmap = screenCaptureController.captureBitmap(timeoutMs = 750L)
 
                     if (rawBitmap == null) {
-                        if (pass == 1 && lastUpdate == null) {
+                        if (!isAutoCapture && pass == 1 && lastUpdate == null) {
                             OverlayStateBus.update {
                                 it.copy(
                                     isScanning = false,
@@ -490,7 +495,8 @@ class OverlayCaptureService : LifecycleService() {
 
                     val update = processSingleBitmapInMemory(
                         rawBitmap = rawBitmap,
-                        isAutoCapture = isAutoCapture
+                        isAutoCapture = isAutoCapture,
+                        overlayBoundsInScreen = overlayBounds
                     )
                     lastUpdate = update
 
@@ -506,68 +512,44 @@ class OverlayCaptureService : LifecycleService() {
                 lastUpdate?.let { update ->
                     val timeStr = RaceSessionTracker.formatTimestamp(System.currentTimeMillis())
                     applySessionUpdate(update, timeStr)
-                } ?: run {
-                    OverlayStateBus.update {
-                        it.copy(isScanning = false, statusMessage = "Capture skipped")
-                    }
-                    refreshOverlayUi()
                 }
             } catch (t: Throwable) {
                 Log.e(TAG_OCR, "Capture pipeline error", t)
-                OverlayStateBus.update {
-                    it.copy(
-                        isScanning = false,
-                        statusMessage = "OCR error: ${t.message ?: "unknown"}"
-                    )
+                if (!isAutoCapture) {
+                    OverlayStateBus.update {
+                        it.copy(
+                            isScanning = false,
+                            statusMessage = "OCR error: ${t.message ?: "unknown"}"
+                        )
+                    }
+                    refreshOverlayUi()
                 }
-                refreshOverlayUi()
             }
         }
     }
 
-    private suspend fun captureCleanFrameWithStaticRetry(): Bitmap? {
-        return try {
-            withContext(Dispatchers.Main) {
-                overlayView?.apply {
-                    alpha = 0f
-                    visibility = View.INVISIBLE
-                }
-            }
-            delay(50L)
-            val firstAttempt = screenCaptureController.captureBitmap(timeoutMs = 700L)
-            if (firstAttempt != null || !screenCaptureController.isActive) {
-                return firstAttempt
-            }
-
-            // Static screens (such as "YOU WIN / Reward 1" with no ticking timer) occasionally do not
-            // re-emit after VirtualDisplay.setSurface(); arm a capture first and nudge a 0-alpha frame.
-            val captureDeferred = lifecycleScope.async {
-                screenCaptureController.captureBitmap(timeoutMs = 600L)
-            }
-            delay(25L)
-            withContext(Dispatchers.Main) {
-                overlayView?.apply {
-                    alpha = 0f
-                    visibility = View.VISIBLE
-                }
-            }
-            delay(45L)
-            captureDeferred.await()
-        } catch (_: Throwable) {
-            null
-        } finally {
-            withContext(Dispatchers.Main) {
-                overlayView?.apply {
-                    alpha = 1f
-                    visibility = View.VISIBLE
-                }
-            }
+    private fun getVisibleOverlayScreenRect(): Rect? {
+        val view = overlayView ?: return null
+        val params = layoutParams ?: return null
+        if (!view.isAttachedToWindow || view.visibility != View.VISIBLE) return null
+        val activeContainer = if (isExpanded) hudContainer else bubbleContainer
+        val targetView = if (activeContainer != null && activeContainer.visibility == View.VISIBLE) {
+            activeContainer
+        } else {
+            view
         }
+        val w = targetView.width.takeIf { it > 0 } ?: effectiveOverlayWidth(view, params)
+        val h = targetView.height.takeIf { it > 0 } ?: effectiveOverlayHeight(view, params)
+        if (w <= 0 || h <= 0) return null
+        val location = IntArray(2)
+        targetView.getLocationOnScreen(location)
+        return Rect(location[0], location[1], location[0] + w, location[1] + h)
     }
 
     private suspend fun processSingleBitmapInMemory(
         rawBitmap: Bitmap,
-        isAutoCapture: Boolean
+        isAutoCapture: Boolean,
+        overlayBoundsInScreen: Rect?
     ): SessionFrameUpdate {
         var framePair: BitmapPreprocessor.PreparedFramePair? = null
         try {
@@ -576,7 +558,8 @@ class OverlayCaptureService : LifecycleService() {
                 BitmapPreprocessor.prepareFrameBitmaps(
                     source = rawBitmap,
                     cropSystemBars = true,
-                    enhanceContrast = useContrast
+                    enhanceContrast = useContrast,
+                    overlayBoundsInScreen = overlayBoundsInScreen
                 )
             }
 
@@ -586,6 +569,7 @@ class OverlayCaptureService : LifecycleService() {
 
             val ocrBitmap = framePair.ocrBitmap
             val colorBitmap = framePair.colorBitmap
+            val maskedBounds = framePair.maskedOutputBounds
             val knownLineupForParse = app.sessionTracker.getLineupForWinnerResolution()
 
             val document = textScanner.recognizeDocument(ocrBitmap)
@@ -625,7 +609,8 @@ class OverlayCaptureService : LifecycleService() {
                     PodiumWinnerMatcher.matchWinningCard(
                         colorBitmap = colorBitmap,
                         outcomeAnchorTopY = parsed.outcomeAnchorTopY,
-                        strictVisualOnly = strictMode
+                        strictVisualOnly = strictMode,
+                        maskedRect = maskedBounds
                     )
                 }
                 if (visualMatch != null) {
@@ -982,9 +967,13 @@ class OverlayCaptureService : LifecycleService() {
                             val activeH = effectiveOverlayHeight(root, params)
                             val maxX = (metrics.width - activeW).coerceAtLeast(0)
                             val maxY = (metrics.height - activeH).coerceAtLeast(0)
-                            params.x = (initialX + dx).coerceIn(0, maxX)
-                            params.y = (initialY + dy).coerceIn(0, maxY)
-                            safeUpdateViewLayout(root, params)
+                            val newX = (initialX + dx).coerceIn(0, maxX)
+                            val newY = (initialY + dy).coerceIn(0, maxY)
+                            if (newX != params.x || newY != params.y) {
+                                params.x = newX
+                                params.y = newY
+                                safeUpdateViewLayout(root, params)
+                            }
                         }
                         true
                     }
@@ -1041,9 +1030,13 @@ class OverlayCaptureService : LifecycleService() {
                     val maxAvailW = minOf(bounds.maxW, (metrics.width - params.x).coerceAtLeast(bounds.minW))
                     val maxAvailH = minOf(bounds.maxH, (metrics.height - params.y).coerceAtLeast(bounds.minH))
 
-                    params.width = (startWidth + dx).coerceIn(bounds.minW, maxAvailW.coerceAtLeast(bounds.minW))
-                    params.height = (startHeight + dy).coerceIn(bounds.minH, maxAvailH.coerceAtLeast(bounds.minH))
-                    safeUpdateViewLayout(root, params)
+                    val newW = (startWidth + dx).coerceIn(bounds.minW, maxAvailW.coerceAtLeast(bounds.minW))
+                    val newH = (startHeight + dy).coerceIn(bounds.minH, maxAvailH.coerceAtLeast(bounds.minH))
+                    if (newW != params.width || newH != params.height) {
+                        params.width = newW
+                        params.height = newH
+                        safeUpdateViewLayout(root, params)
+                    }
                     true
                 }
 
@@ -1122,12 +1115,11 @@ class OverlayCaptureService : LifecycleService() {
         val state = OverlayStateBus.state.value
         val brain: AiBrainState = state.brainState
 
-        bubbleContainer?.visibility = if (isExpanded) View.GONE else View.VISIBLE
-        hudContainer?.visibility = if (isExpanded) View.VISIBLE else View.GONE
+        setVisibilityIfChanged(bubbleContainer, if (isExpanded) View.GONE else View.VISIBLE)
+        setVisibilityIfChanged(hudContainer, if (isExpanded) View.VISIBLE else View.GONE)
 
         val topPick = state.prediction?.topPick
-        bubbleBadgeText?.text = when {
-            state.isScanning -> "..."
+        val bubbleText = when {
             topPick != null -> String.format(
                 Locale.US,
                 "%s\n%.0f%%",
@@ -1137,46 +1129,54 @@ class OverlayCaptureService : LifecycleService() {
             state.isAutoCaptureEnabled -> "AUTO\n3s"
             else -> "AI\nLOG"
         }
-        bubbleStatusDot?.setBackgroundResource(
-            when {
-                state.isScanning -> R.drawable.bg_status_dot_amber
-                state.isAutoCaptureEnabled -> R.drawable.bg_status_dot_green
-                state.hasMediaProjection -> R.drawable.bg_status_dot_cyan
-                else -> R.drawable.bg_status_dot_muted
-            }
-        )
+        setTextIfChanged(bubbleBadgeText, bubbleText)
 
-        txtBrainStats?.text = String.format(
+        // Static non-blinking status dot: never flash green/amber on auto-capture ticks
+        val dotResId = when {
+            state.isAutoCaptureEnabled -> R.drawable.bg_status_dot_green
+            state.hasMediaProjection -> R.drawable.bg_status_dot_cyan
+            else -> R.drawable.bg_status_dot_muted
+        }
+        if (dotResId != lastStatusDotResId) {
+            lastStatusDotResId = dotResId
+            bubbleStatusDot?.setBackgroundResource(dotResId)
+        }
+
+        val brainStatsStr = String.format(
             Locale.US,
             "Acc: %.1f%%  |  Streak: %d  |  Eval: %d",
             brain.accuracyPercent,
             brain.currentStreak,
             brain.evaluatedCount
         )
-        txtStatusBadge?.text = state.statusMessage
+        setTextIfChanged(txtBrainStats, brainStatsStr)
+        setTextIfChanged(txtStatusBadge, state.statusMessage)
 
-        btnChipTrack?.text = "TRK: ${state.activeTrack?.name ?: "--"}"
-        btnChipSlot?.text = "S: ${state.activeSlot ?: "--"}"
-        txtOcrConfidenceBadge?.text = "OCR ${state.ocrConfidencePercent}% (${state.consensusInfo})"
+        setButtonTextIfChanged(btnChipTrack, "TRK: ${state.activeTrack?.name ?: "--"}")
+        setButtonTextIfChanged(btnChipSlot, "S: ${state.activeSlot ?: "--"}")
+        setTextIfChanged(
+            txtOcrConfidenceBadge,
+            "OCR ${state.ocrConfidencePercent}% (${state.consensusInfo})"
+        )
 
         val car1 = state.activeLineup.getOrNull(0)
         val car2 = state.activeLineup.getOrNull(1)
         val car3 = state.activeLineup.getOrNull(2)
 
-        btnChipCar1?.text = "C1: ${car1?.name ?: "--"}"
-        btnChipCar2?.text = "C2: ${car2?.name ?: "--"}"
-        btnChipCar3?.text = "C3: ${car3?.name ?: "--"}"
+        setButtonTextIfChanged(btnChipCar1, "C1: ${car1?.name ?: "--"}")
+        setButtonTextIfChanged(btnChipCar2, "C2: ${car2?.name ?: "--"}")
+        setButtonTextIfChanged(btnChipCar3, "C3: ${car3?.name ?: "--"}")
 
         val hasFullLineup = state.activeTrack != null && state.activeLineup.size == 3
-        btnQuickWinCar1?.isEnabled = hasFullLineup
-        btnQuickWinCar2?.isEnabled = hasFullLineup
-        btnQuickWinCar3?.isEnabled = hasFullLineup
-        btnQuickWinCar1?.text = if (car1 != null) "WIN ${car1.name}" else "CAR 1"
-        btnQuickWinCar2?.text = if (car2 != null) "WIN ${car2.name}" else "CAR 2"
-        btnQuickWinCar3?.text = if (car3 != null) "WIN ${car3.name}" else "CAR 3"
+        setEnabledIfChanged(btnQuickWinCar1, hasFullLineup)
+        setEnabledIfChanged(btnQuickWinCar2, hasFullLineup)
+        setEnabledIfChanged(btnQuickWinCar3, hasFullLineup)
+        setButtonTextIfChanged(btnQuickWinCar1, if (car1 != null) "WIN ${car1.name}" else "CAR 1")
+        setButtonTextIfChanged(btnQuickWinCar2, if (car2 != null) "WIN ${car2.name}" else "CAR 2")
+        setButtonTextIfChanged(btnQuickWinCar3, if (car3 != null) "WIN ${car3.name}" else "CAR 3")
 
         if (state.detectedWinner != null) {
-            txtWinnerBanner?.visibility = View.VISIBLE
+            setVisibilityIfChanged(txtWinnerBanner, View.VISIBLE)
             val suffix = if (state.status == FrameStatus.ROUND_LOGGED ||
                 state.status == FrameStatus.ALREADY_LOGGED_DUPLICATE
             ) {
@@ -1184,21 +1184,29 @@ class OverlayCaptureService : LifecycleService() {
             } else {
                 ""
             }
-            txtWinnerBanner?.text = "WINNER: ${state.detectedWinner.name}$suffix"
+            setTextIfChanged(txtWinnerBanner, "WINNER: ${state.detectedWinner.name}$suffix")
         } else {
-            txtWinnerBanner?.visibility = View.GONE
+            setVisibilityIfChanged(txtWinnerBanner, View.GONE)
         }
 
-        isUpdatingSwitchesProgrammatically = true
-        switchAutoCapture?.isChecked = state.isAutoCaptureEnabled
-        switchDebugOcr?.isChecked = state.isDebugOcrEnabled
-        isUpdatingSwitchesProgrammatically = false
+        if (switchAutoCapture?.isChecked != state.isAutoCaptureEnabled ||
+            switchDebugOcr?.isChecked != state.isDebugOcrEnabled
+        ) {
+            isUpdatingSwitchesProgrammatically = true
+            if (switchAutoCapture?.isChecked != state.isAutoCaptureEnabled) {
+                switchAutoCapture?.isChecked = state.isAutoCaptureEnabled
+            }
+            if (switchDebugOcr?.isChecked != state.isDebugOcrEnabled) {
+                switchDebugOcr?.isChecked = state.isDebugOcrEnabled
+            }
+            isUpdatingSwitchesProgrammatically = false
+        }
 
-        debugOcrPanel?.visibility = if (state.isDebugOcrEnabled) View.VISIBLE else View.GONE
+        setVisibilityIfChanged(debugOcrPanel, if (state.isDebugOcrEnabled) View.VISIBLE else View.GONE)
         if (state.isDebugOcrEnabled) {
-            txtDebugMatched?.text = "MATCHED: ${state.cleanedOcrDebugText.ifBlank { "--" }}"
+            setTextIfChanged(txtDebugMatched, "MATCHED: ${state.cleanedOcrDebugText.ifBlank { "--" }}")
             val compactRaw = state.rawOcrDebugText.replace("\n", " | ").ifBlank { "--" }
-            txtDebugRawOcr?.text = "RAW: $compactRaw"
+            setTextIfChanged(txtDebugRawOcr, "RAW: $compactRaw")
         }
 
         bindPredictionRows(state.prediction)
@@ -1206,23 +1214,24 @@ class OverlayCaptureService : LifecycleService() {
 
     private fun bindPredictionRows(prediction: AiPredictionResult?) {
         if (prediction == null || prediction.predictions.isEmpty()) {
-            txtTopPickBadge?.text = "AI Prediction"
-            txtConfidenceBadge?.text = "IDLE"
-            txtPredEmpty?.visibility = View.VISIBLE
-            predRow1?.visibility = View.GONE
-            predRow2?.visibility = View.GONE
-            predRow3?.visibility = View.GONE
+            setTextIfChanged(txtTopPickBadge, "AI Prediction")
+            setTextIfChanged(txtConfidenceBadge, "IDLE")
+            setVisibilityIfChanged(txtPredEmpty, View.VISIBLE)
+            setVisibilityIfChanged(predRow1, View.GONE)
+            setVisibilityIfChanged(predRow2, View.GONE)
+            setVisibilityIfChanged(predRow3, View.GONE)
             return
         }
 
         val top = prediction.topPick
-        txtTopPickBadge?.text = if (top != null) {
+        val pickText = if (top != null) {
             String.format(Locale.US, "★ PICK: %s (%.1f%%)", top.vehicle.name, top.winProbabilityPercent)
         } else {
             "AI Prediction"
         }
-        txtConfidenceBadge?.text = "${prediction.confidenceLabel} (${prediction.totalHistoryCount})"
-        txtPredEmpty?.visibility = View.GONE
+        setTextIfChanged(txtTopPickBadge, pickText)
+        setTextIfChanged(txtConfidenceBadge, "${prediction.confidenceLabel} (${prediction.totalHistoryCount})")
+        setVisibilityIfChanged(txtPredEmpty, View.GONE)
 
         val rows = listOf(
             Quad(predRow1, txtPredName1, txtPredPct1, txtPredReason1, barPred1),
@@ -1233,14 +1242,47 @@ class OverlayCaptureService : LifecycleService() {
         rows.forEachIndexed { index, holder ->
             val item = prediction.predictions.getOrNull(index)
             if (item == null) {
-                holder.row?.visibility = View.GONE
+                setVisibilityIfChanged(holder.row, View.GONE)
             } else {
-                holder.row?.visibility = View.VISIBLE
-                holder.name?.text = "#${index + 1} ${item.vehicle.name}"
-                holder.pct?.text = String.format(Locale.US, "%.1f%%", item.winProbabilityPercent)
-                holder.reason?.text = item.reasonTag
-                holder.bar?.progress = item.winProbabilityPercent.toInt().coerceIn(0, 100)
+                setVisibilityIfChanged(holder.row, View.VISIBLE)
+                setTextIfChanged(holder.name, "#${index + 1} ${item.vehicle.name}")
+                setTextIfChanged(
+                    holder.pct,
+                    String.format(Locale.US, "%.1f%%", item.winProbabilityPercent)
+                )
+                setTextIfChanged(holder.reason, item.reasonTag)
+                setProgressIfChanged(holder.bar, item.winProbabilityPercent.toInt().coerceIn(0, 100))
             }
+        }
+    }
+
+    private fun setTextIfChanged(view: TextView?, newText: CharSequence) {
+        if (view != null && view.text?.toString() != newText.toString()) {
+            view.text = newText
+        }
+    }
+
+    private fun setButtonTextIfChanged(button: MaterialButton?, newText: CharSequence) {
+        if (button != null && button.text?.toString() != newText.toString()) {
+            button.text = newText
+        }
+    }
+
+    private fun setVisibilityIfChanged(view: View?, newVisibility: Int) {
+        if (view != null && view.visibility != newVisibility) {
+            view.visibility = newVisibility
+        }
+    }
+
+    private fun setEnabledIfChanged(view: View?, enabled: Boolean) {
+        if (view != null && view.isEnabled != enabled) {
+            view.isEnabled = enabled
+        }
+    }
+
+    private fun setProgressIfChanged(bar: ProgressBar?, progress: Int) {
+        if (bar != null && bar.progress != progress) {
+            bar.progress = progress
         }
     }
 

@@ -17,6 +17,7 @@ import android.graphics.Point
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import android.util.DisplayMetrics
 import android.util.Log
 import android.util.TypedValue
@@ -51,6 +52,7 @@ import com.google.android.material.button.MaterialButton
 import com.google.android.material.switchmaterial.SwitchMaterial
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -415,10 +417,23 @@ class OverlayCaptureService : LifecycleService() {
 
         if (enabled) {
             autoCaptureJob = lifecycleScope.launch {
-                val intervalMs = app.preferences.autoCaptureIntervalMs
+                val baseIntervalMs = app.preferences.autoCaptureIntervalMs
                 while (isActive) {
+                    val loopStart = SystemClock.elapsedRealtime()
                     performCaptureAndAnalyze(isAutoCapture = true)
-                    delay(intervalMs)
+                    val st = OverlayStateBus.state.value
+                    val isWaitingForRaceEnd = st.activeTrack != null &&
+                        st.activeLineup.size == 3 &&
+                        st.detectedWinner == null &&
+                        st.status != FrameStatus.ROUND_LOGGED &&
+                        st.status != FrameStatus.ALREADY_LOGGED_DUPLICATE
+                    val targetCadenceMs = if (isWaitingForRaceEnd) {
+                        minOf(baseIntervalMs, ACTIVE_RACE_POLL_MS)
+                    } else {
+                        baseIntervalMs
+                    }
+                    val elapsedMs = SystemClock.elapsedRealtime() - loopStart
+                    delay((targetCadenceMs - elapsedMs).coerceAtLeast(350L))
                 }
             }
         }
@@ -457,17 +472,7 @@ class OverlayCaptureService : LifecycleService() {
                 var lastUpdate: SessionFrameUpdate? = null
 
                 for (pass in 1..framesToScan) {
-                    val rawBitmap = try {
-                        withContext(Dispatchers.Main) {
-                            overlayView?.visibility = View.INVISIBLE
-                        }
-                        delay(50L)
-                        screenCaptureController.captureBitmap()
-                    } finally {
-                        withContext(Dispatchers.Main) {
-                            overlayView?.visibility = View.VISIBLE
-                        }
-                    }
+                    val rawBitmap = captureCleanFrameWithStaticRetry()
 
                     if (rawBitmap == null) {
                         if (pass == 1 && lastUpdate == null) {
@@ -520,6 +525,46 @@ class OverlayCaptureService : LifecycleService() {
         }
     }
 
+    private suspend fun captureCleanFrameWithStaticRetry(): Bitmap? {
+        return try {
+            withContext(Dispatchers.Main) {
+                overlayView?.apply {
+                    alpha = 0f
+                    visibility = View.INVISIBLE
+                }
+            }
+            delay(50L)
+            val firstAttempt = screenCaptureController.captureBitmap(timeoutMs = 700L)
+            if (firstAttempt != null || !screenCaptureController.isActive) {
+                return firstAttempt
+            }
+
+            // Static screens (such as "YOU WIN / Reward 1" with no ticking timer) occasionally do not
+            // re-emit after VirtualDisplay.setSurface(); arm a capture first and nudge a 0-alpha frame.
+            val captureDeferred = lifecycleScope.async {
+                screenCaptureController.captureBitmap(timeoutMs = 600L)
+            }
+            delay(25L)
+            withContext(Dispatchers.Main) {
+                overlayView?.apply {
+                    alpha = 0f
+                    visibility = View.VISIBLE
+                }
+            }
+            delay(45L)
+            captureDeferred.await()
+        } catch (_: Throwable) {
+            null
+        } finally {
+            withContext(Dispatchers.Main) {
+                overlayView?.apply {
+                    alpha = 1f
+                    visibility = View.VISIBLE
+                }
+            }
+        }
+    }
+
     private suspend fun processSingleBitmapInMemory(
         rawBitmap: Bitmap,
         isAutoCapture: Boolean
@@ -541,10 +586,7 @@ class OverlayCaptureService : LifecycleService() {
 
             val ocrBitmap = framePair.ocrBitmap
             val colorBitmap = framePair.colorBitmap
-            val knownLineupForParse = app.sessionTracker.getActiveLineup()
-                .takeIf { it.size == 3 }
-                ?: app.sessionTracker.getPendingLineup().takeIf { it.size == 3 }
-                ?: emptyList()
+            val knownLineupForParse = app.sessionTracker.getLineupForWinnerResolution()
 
             val document = textScanner.recognizeDocument(ocrBitmap)
             var parsed = withContext(Dispatchers.Default) {
@@ -576,12 +618,14 @@ class OverlayCaptureService : LifecycleService() {
             }
 
             // Visual podium-to-card winner resolution for "YOU WIN" (which displays no vehicle name
-            // text) and as a backup when "YOU LOSE / <CAR> won" text is partially occluded.
-            if (parsed.winner == null && parsed.hasOutcomeBanner && knownLineupForParse.size == 3) {
+            // text) and as a backup when "YOU LOSE" or stylized banner text fails OCR completely.
+            if (parsed.winner == null && knownLineupForParse.size == 3) {
+                val strictMode = !parsed.hasOutcomeBanner
                 val visualMatch = withContext(Dispatchers.Default) {
                     PodiumWinnerMatcher.matchWinningCard(
                         colorBitmap = colorBitmap,
-                        outcomeAnchorTopY = parsed.outcomeAnchorTopY
+                        outcomeAnchorTopY = parsed.outcomeAnchorTopY,
+                        strictVisualOnly = strictMode
                     )
                 }
                 if (visualMatch != null) {
@@ -589,7 +633,8 @@ class OverlayCaptureService : LifecycleService() {
                     if (matchedCar != null) {
                         val visualNote = String.format(
                             Locale.US,
-                            "VisualPodium=C%d:%s(s=%.2f,m=%.2f)",
+                            "%s=C%d:%s(s=%.2f,m=%.2f)",
+                            if (strictMode) "VisualPodiumStrict" else "VisualPodium",
                             visualMatch.cardIndex + 1,
                             matchedCar.name,
                             visualMatch.confidence,
@@ -1308,6 +1353,7 @@ class OverlayCaptureService : LifecycleService() {
     companion object {
         private const val TAG_OCR = "ChametOCR"
         private const val NOTIFICATION_ID = 4107
+        private const val ACTIVE_RACE_POLL_MS = 1500L
 
         const val ACTION_START_OVERLAY = "com.chamet.autologger.action.START_OVERLAY"
         const val ACTION_START_PROJECTION = "com.chamet.autologger.action.START_PROJECTION"

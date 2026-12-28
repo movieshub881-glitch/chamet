@@ -898,11 +898,11 @@ class RaceOcrParser {
 
         // Tier 2: Player win/loss outcome banners ("YOU WIN", "YOU LOSE", "CONGRATULATIONS", etc.)
         private val TIER2_OUTCOME_REGEX =
-            Regex("""\b((?:[YV][O0]?U|U)\s*W[I1L]N[S5]?|(?:[YV][O0]?U|U)\s*W[O0]N|(?:[YV][O0]?U|U)\s*L[O0][S5][E3]|C[O0]NGRATULAT[I1L][O0]N[S5]?|C[O0]NGRAT[S5]?|D[E3]F[E3]AT|TRY\s*AGA[I1L]N)\b""")
+            Regex("""\b((?:[YV][O0Q]?U|U)\s*W[I1L][NM][S5]?|(?:[YV][O0Q]?U|U)\s*W[O0]N|(?:[YV][O0Q]?U|U)\s*L[O0][S5][E3]|C[O0]NGRATULAT[I1L][O0]N[S5]?|C[O0]NGRAT[S5]?|D[E3]F[E3]AT|TRY\s*AGA[I1L]N)\b""")
 
         // Tier 3: Standalone single-word & countdown fallbacks (e.g. "SUV won, Next 3 s", "Reward")
         private val TIER3_FALLBACK_REGEX =
-            Regex("""\b(1ST|W[O0]N|L[O0][S5][E3]|L[O0][S5]T|W[I1L]N|CLA[I1L]M|R[E3]WARD[S5]?|NEXT\s*\d+\s*S)\b""")
+            Regex("""\b(1ST|W[O0]N|L[O0][S5][E3]|L[O0][S5]T|W[I1L]N|CLA[I1L]M|R[E3][WV]ARD[S5]?|N[E3]XT\s*\d+\s*S)\b""")
 
         // Only exclude explicit player-bet summary lines from being treated as winner indicators;
         // do NOT discard lines containing bare "BET" if they also carry a winner/outcome banner.

@@ -282,4 +282,95 @@ class RaceSessionTrackerTest {
         val log2 = tracker.processFrame(winFrame, listOf(log1.loggedRound!!), log1.updatedBrainState!!, true, nowMillis = 36_000L)
         assertEquals(FrameStatus.ROUND_LOGGED, log2.status)
     }
+
+    @Test
+    fun `round 2 YOU WIN resolves card index against fresh 1-frame pending lineup instead of round 1 stale lineup`() {
+        val tracker = RaceSessionTracker()
+        val brain = AiBrainState()
+
+        val r1Pre = ParsedOcrFrame(
+            trackType = TrackType.HIGH,
+            trackSlot = 1,
+            vehicles = listOf(VehicleType.ORV, VehicleType.MONSTER, VehicleType.SUV),
+            winner = null,
+            rawText = "HIGH 1"
+        )
+        val r1Win = ParsedOcrFrame(
+            trackType = null,
+            trackSlot = null,
+            vehicles = emptyList(),
+            winner = VehicleType.SUV,
+            rawText = "YOU WIN\nReward 1",
+            hasOutcomeBanner = true
+        )
+        tracker.processFrame(r1Pre, emptyList(), brain, true, nowMillis = 1_000L)
+        tracker.processFrame(r1Pre, emptyList(), brain, true, nowMillis = 4_000L)
+        val log1 = tracker.processFrame(r1Win, emptyList(), brain, true, nowMillis = 12_000L)
+        assertEquals(FrameStatus.ROUND_LOGGED, log1.status)
+
+        // Round 2 betting catches only 1 clean pre-race frame with same cars in shuffled card order
+        val r2SinglePre = ParsedOcrFrame(
+            trackType = TrackType.HIGH,
+            trackSlot = 1,
+            vehicles = listOf(VehicleType.SUV, VehicleType.ORV, VehicleType.MONSTER),
+            winner = null,
+            rawText = "HIGH 1"
+        )
+        tracker.processFrame(r2SinglePre, listOf(log1.loggedRound!!), log1.updatedBrainState!!, true, nowMillis = 20_000L)
+        // Racing frame with zero car text does NOT overwrite pending lineup
+        val r2Race = ParsedOcrFrame(
+            trackType = null,
+            trackSlot = null,
+            vehicles = emptyList(),
+            winner = null,
+            rawText = "RACE IN PROGRESS"
+        )
+        tracker.processFrame(r2Race, listOf(log1.loggedRound!!), log1.updatedBrainState!!, true, nowMillis = 23_000L)
+
+        // OverlayCaptureService queries getLineupForWinnerResolution() on YOU WIN: must prefer R2's shuffled order!
+        val resolutionLineup = tracker.getLineupForWinnerResolution()
+        assertEquals(listOf(VehicleType.SUV, VehicleType.ORV, VehicleType.MONSTER), resolutionLineup)
+
+        // Card 2 (MONSTER) wins Round 2 visually -> must log MONSTER cleanly
+        val r2Win = ParsedOcrFrame(
+            trackType = null,
+            trackSlot = null,
+            vehicles = emptyList(),
+            winner = resolutionLineup[2],
+            rawText = "YOU WIN\nReward 1",
+            hasOutcomeBanner = true
+        )
+        val log2 = tracker.processFrame(r2Win, listOf(log1.loggedRound!!), log1.updatedBrainState!!, true, nowMillis = 27_000L)
+        assertEquals(FrameStatus.ROUND_LOGGED, log2.status)
+        assertEquals(VehicleType.MONSTER, log2.loggedRound?.winner)
+    }
+
+    @Test
+    fun `stale round 1 lineup does not discard round 2 YOU LOSE winner after leaving previous finish banner`() {
+        val tracker = RaceSessionTracker()
+        val brain = AiBrainState()
+
+        val r1Pre = ParsedOcrFrame(
+            trackType = TrackType.DIRT,
+            trackSlot = 2,
+            vehicles = listOf(VehicleType.ORV, VehicleType.MONSTER, VehicleType.SUV),
+            winner = null,
+            rawText = "DIRT 2"
+        )
+        val r1Win = ParsedOcrFrame(null, null, emptyList(), VehicleType.ORV, "ORV won")
+        tracker.processFrame(r1Pre, emptyList(), brain, true, nowMillis = 1_000L)
+        tracker.processFrame(r1Pre, emptyList(), brain, true, nowMillis = 4_000L)
+        val log1 = tracker.processFrame(r1Win, emptyList(), brain, true, nowMillis = 12_000L)
+        assertEquals(FrameStatus.ROUND_LOGGED, log1.status)
+
+        // Round 2 betting/racing never captures a complete 3-car list (only partial text for 2 frames)
+        val r2Partial = ParsedOcrFrame(null, null, listOf(VehicleType.STOCK, VehicleType.ATV), null, "STOCK ATV")
+        tracker.processFrame(r2Partial, listOf(log1.loggedRound!!), log1.updatedBrainState!!, true, nowMillis = 18_000L)
+        tracker.processFrame(r2Partial, listOf(log1.loggedRound!!), log1.updatedBrainState!!, true, nowMillis = 21_000L)
+
+        // Round 2 finishes with YOU LOSE / STOCK won, Next 3 s (not in round 1's [ORV, MONSTER, SUV])
+        val r2Lose = ParsedOcrFrame(null, null, emptyList(), VehicleType.STOCK, "YOU LOSE\nSTOCK won, Next 3 s", hasOutcomeBanner = true)
+        val res = tracker.processFrame(r2Lose, listOf(log1.loggedRound!!), log1.updatedBrainState!!, true, nowMillis = 28_000L)
+        assertEquals(VehicleType.STOCK, res.detectedWinner)
+    }
 }

@@ -43,6 +43,8 @@ class RaceSessionTracker(
     private var lastLoggedSignature: String? = null
     private var lastLoggedAtMillis: Long = 0L
     private var nonWinnerFramesSinceLog: Int = 0
+    private var roundJustCompleted: Boolean = false
+    private var hasLeftLoggedFinishScreen: Boolean = false
     private var lastQuickSaveSignature: String? = null
     private var lastQuickSaveAtMillis: Long = 0L
 
@@ -54,6 +56,21 @@ class RaceSessionTracker(
 
     fun getPendingLineup(): List<VehicleType> = consensusBuffer.getPendingLineup()
 
+    /**
+     * Returns the best 3-car lineup in left-to-right card order for resolving a winner.
+     * After a completed round, prefer any fresh pending 3-car lineup over the previous round's
+     * stale confirmed lineup even if pre-race only caught 1 clean frame before betting locked.
+     */
+    fun getLineupForWinnerResolution(): List<VehicleType> {
+        val pending = consensusBuffer.getPendingLineup()
+        if (roundJustCompleted && pending.size == 3 && pending != currentLineup) {
+            return pending
+        }
+        return currentLineup.takeIf { it.size == 3 }
+            ?: pending.takeIf { it.size == 3 }
+            ?: emptyList()
+    }
+
     fun processFrame(
         frame: ParsedOcrFrame,
         history: List<RaceRound>,
@@ -63,20 +80,27 @@ class RaceSessionTracker(
         nowMillis: Long = System.currentTimeMillis()
     ): SessionFrameUpdate {
         val consensus = consensusBuffer.submit(frame, bypassDebounce = bypassDebounce)
+        val priorConfirmedLineup = currentLineup
+        val priorNonWinnerFrames = nonWinnerFramesSinceLog
 
         // Reset round dedup lock when a new race lineup or track/slot gets confirmed without a winner
         if (frame.winner == null) {
             nonWinnerFramesSinceLog++
+            if (roundJustCompleted && nonWinnerFramesSinceLog >= 1) {
+                hasLeftLoggedFinishScreen = true
+            }
             val newTrack = consensus.confirmedTrack
             val newSlot = consensus.confirmedSlot
             val newLineup = consensus.confirmedLineup
 
             val lineupChanged = newLineup.size == 3 &&
                 currentLineup.size == 3 &&
-                newLineup.toSet() != currentLineup.toSet()
+                newLineup != currentLineup
             val trackChanged = newTrack != null && currentTrack != null && newTrack != currentTrack
             val slotChanged = newSlot != null && currentSlot != null && newSlot != currentSlot
-            if (lineupChanged || trackChanged || slotChanged || nonWinnerFramesSinceLog >= 3) {
+            val sustainedGapBetweenRaces = nonWinnerFramesSinceLog >= 3 ||
+                (roundJustCompleted && nonWinnerFramesSinceLog >= 2 && (nowMillis - lastLoggedAtMillis) >= 6_000L)
+            if (lineupChanged || trackChanged || slotChanged || sustainedGapBetweenRaces) {
                 lastLoggedSignature = null
             }
         } else {
@@ -86,34 +110,58 @@ class RaceSessionTracker(
         if (consensus.confirmedTrack != null) currentTrack = consensus.confirmedTrack
         if (consensus.confirmedSlot != null) currentSlot = consensus.confirmedSlot
         if (consensus.confirmedLineup.size == 3) {
-            currentLineup = consensus.confirmedLineup
+            if (consensus.confirmedLineup != priorConfirmedLineup) {
+                roundJustCompleted = false
+                hasLeftLoggedFinishScreen = false
+            }
+            if (!roundJustCompleted) {
+                currentLineup = consensus.confirmedLineup
+            }
         }
 
         // If a race-end frame itself sees all 3 cars AND a matching winner, promote that fresh
         // lineup immediately (handles quick back-to-back races where pre-race didn't hit 2/2 frames)
         if (frame.winner != null && frame.vehicles.size == 3 && frame.winner in frame.vehicles) {
-            if (currentLineup.toSet() != frame.vehicles.toSet()) {
+            if (currentLineup != frame.vehicles) {
                 currentLineup = frame.vehicles
                 lastLoggedSignature = null
+                roundJustCompleted = false
+                hasLeftLoggedFinishScreen = false
             }
             if (frame.trackType != null) currentTrack = frame.trackType
             if (frame.trackSlot != null && frame.trackSlot in 1..3) currentSlot = frame.trackSlot
-        } else if (frame.winner != null &&
-            (currentLineup.size < 3 || frame.winner !in currentLineup)
-        ) {
+        } else if (frame.winner != null) {
             val pendingLineup = consensusBuffer.getPendingLineup()
-            if (pendingLineup.size == 3 && frame.winner in pendingLineup) {
+            val shouldPromotePending = pendingLineup.size == 3 &&
+                frame.winner in pendingLineup &&
+                (currentLineup.size < 3 || frame.winner !in currentLineup || (roundJustCompleted && pendingLineup != currentLineup))
+            if (shouldPromotePending) {
                 currentLineup = pendingLineup
                 consensusBuffer.getPendingTrack()?.let { currentTrack = it }
                 consensusBuffer.getPendingSlot()?.let { currentSlot = it }
                 lastLoggedSignature = null
+                roundJustCompleted = false
+                hasLeftLoggedFinishScreen = false
             }
         }
 
         // Cross-validate detected winner against known 3-car lineup so stray UI text cannot override
+        // an active round; once we have clearly moved past a logged finish banner, avoid letting
+        // a stale completed-round lineup silently discard an explicit new-round winner.
         val validatedWinner = frame.winner?.let { candidateWinner ->
             if (currentLineup.size == 3 && candidateWinner !in currentLineup) {
-                null
+                if (roundJustCompleted && hasLeftLoggedFinishScreen && priorNonWinnerFrames >= 2) {
+                    currentLineup = if (frame.vehicles.size == 3 && candidateWinner in frame.vehicles) {
+                        frame.vehicles
+                    } else {
+                        listOf(candidateWinner)
+                    }
+                    lastLoggedSignature = null
+                    roundJustCompleted = false
+                    candidateWinner
+                } else {
+                    null
+                }
             } else {
                 candidateWinner
             }
@@ -253,7 +301,11 @@ class RaceSessionTracker(
         consensusBuffer.applyManualOverride(track, slot, lineup)
         if (track != null) currentTrack = track
         if (slot != null && slot in 1..3) currentSlot = slot
-        if (lineup != null && lineup.size == 3) currentLineup = lineup
+        if (lineup != null && lineup.size == 3) {
+            currentLineup = lineup
+            roundJustCompleted = false
+            hasLeftLoggedFinishScreen = false
+        }
 
         lastLoggedSignature = null
 
@@ -415,6 +467,8 @@ class RaceSessionTracker(
         lastLoggedSignature = signature
         lastLoggedAtMillis = nowMillis
         nonWinnerFramesSinceLog = 0
+        roundJustCompleted = true
+        hasLeftLoggedFinishScreen = false
         if (isManualQuickSave) {
             lastQuickSaveSignature = signature
             lastQuickSaveAtMillis = nowMillis
@@ -446,6 +500,8 @@ class RaceSessionTracker(
         lastLoggedSignature = null
         lastLoggedAtMillis = 0L
         nonWinnerFramesSinceLog = 0
+        roundJustCompleted = false
+        hasLeftLoggedFinishScreen = false
         lastQuickSaveSignature = null
         lastQuickSaveAtMillis = 0L
     }

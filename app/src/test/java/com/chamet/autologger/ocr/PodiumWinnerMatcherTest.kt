@@ -96,6 +96,33 @@ class PodiumWinnerMatcherTest {
         assertNull(match)
     }
 
+    @Test
+    fun `strictVisualOnly detects podium card even when ML Kit completely missed YOU WIN and Reward text`() {
+        val w = 540
+        val h = 1170
+        val canvas = MutableRgbGrid(w, h)
+        canvas.fillRect(0, 0, w, 460, rgb(245, 245, 245))
+        canvas.fillRect(0, 500, w, 1120, rgb(14, 16, 150))
+        canvas.fillRect(6, 720, 174, 774, rgb(242, 240, 234))
+        canvas.fillRect(14, 730, 62, 764, rgb(210, 190, 45))
+        canvas.fillRect(186, 720, 354, 774, rgb(236, 252, 240))
+        canvas.fillRect(194, 728, 242, 766, rgb(35, 195, 60))
+        canvas.fillRect(366, 720, 534, 774, rgb(252, 238, 252))
+        canvas.fillRect(374, 730, 422, 764, rgb(165, 55, 220))
+        canvas.fillRect(205, 845, 335, 922, rgb(168, 56, 222))
+        // Bright pale-cyan glowing rim highlight
+        canvas.fillRect(180, 926, 360, 952, rgb(212, 244, 255))
+
+        val match = PodiumWinnerMatcher.matchWinningCardInGrid(
+            grid = canvas,
+            outcomeAnchorTopY = null,
+            strictVisualOnly = true
+        )
+
+        assertNotNull(match)
+        assertEquals(2, match!!.cardIndex)
+    }
+
     private fun rgb(r: Int, g: Int, b: Int): Int =
         (0xFF shl 24) or ((r and 0xFF) shl 16) or ((g and 0xFF) shl 8) or (b and 0xFF)
 

@@ -30,8 +30,10 @@ object PodiumWinnerMatcher {
     private const val HUE_BINS = 24
     private const val SPATIAL_GRID_W = 12
     private const val SPATIAL_GRID_H = 8
-    private const val MIN_BEST_SCORE = 0.45
-    private const val MIN_SCORE_MARGIN = 0.07
+    private const val MIN_BEST_SCORE_ANCHORED = 0.38
+    private const val MIN_SCORE_MARGIN_ANCHORED = 0.04
+    private const val MIN_BEST_SCORE_STRICT = 0.55
+    private const val MIN_SCORE_MARGIN_STRICT = 0.10
 
     interface PixelGrid {
         val width: Int
@@ -49,7 +51,8 @@ object PodiumWinnerMatcher {
 
     fun matchWinningCard(
         colorBitmap: Bitmap,
-        outcomeAnchorTopY: Int?
+        outcomeAnchorTopY: Int?,
+        strictVisualOnly: Boolean = false
     ): VisualPodiumMatch? {
         if (colorBitmap.isRecycled) return null
         val w = colorBitmap.width
@@ -58,33 +61,42 @@ object PodiumWinnerMatcher {
 
         val pixels = IntArray(w * h)
         colorBitmap.getPixels(pixels, 0, w, 0, 0, w, h)
-        return matchWinningCardInGrid(ArrayPixelGrid(w, h, pixels), outcomeAnchorTopY)
+        return matchWinningCardInGrid(
+            grid = ArrayPixelGrid(w, h, pixels),
+            outcomeAnchorTopY = outcomeAnchorTopY,
+            strictVisualOnly = strictVisualOnly
+        )
     }
 
     fun matchWinningCardInGrid(
         grid: PixelGrid,
-        outcomeAnchorTopY: Int?
+        outcomeAnchorTopY: Int?,
+        strictVisualOnly: Boolean = false
     ): VisualPodiumMatch? {
         val w = grid.width
         val h = grid.height
         if (w < 120 || h < 120) return null
 
-        val anchorY = (outcomeAnchorTopY ?: (h * 0.85f).toInt()).coerceIn((h * 0.25f).toInt(), h - 4)
+        val anchorY = outcomeAnchorTopY?.coerceIn((h * 0.25f).toInt(), h - 4)
+        val effectiveAnchorY = anchorY ?: (h * 0.86f).toInt()
 
-        // First search strictly relative to anchorY assuming sheet width ~= frame width
-        val cardBand = findThreeCardsBand(grid, anchorY) ?: return null
+        val cardBand = if (anchorY != null) {
+            findThreeCardsBand(grid, anchorY = anchorY, broadFallback = false)
+        } else {
+            findThreeCardsBand(grid, anchorY = effectiveAnchorY, broadFallback = true)
+        } ?: return null
+
         val (cy1, cy2, panelLeft, panelRight) = cardBand
         val panelW = (panelRight - panelLeft).coerceAtLeast(120)
 
-        // Outcome anchor must be meaningfully below the 3 cards row to belong to the finish modal
-        if (anchorY < cy2 + (panelW * 0.18f).toInt()) {
+        if (anchorY != null && anchorY < cy2 + (panelW * 0.18f).toInt()) {
             return null
         }
 
         val discTop = findGlowingPodiumDiscTop(
             grid = grid,
             cy2 = cy2,
-            anchorY = anchorY,
+            anchorY = effectiveAnchorY,
             panelLeft = panelLeft,
             panelW = panelW
         )
@@ -92,16 +104,19 @@ object PodiumWinnerMatcher {
         val backdropOk = verifyDarkBluePodiumBackdrop(
             grid = grid,
             topY = cy2 + (panelW * 0.12f).toInt(),
-            bottomY = (discTop ?: anchorY) - 4,
+            bottomY = (discTop ?: effectiveAnchorY) - 4,
             panelLeft = panelLeft,
-            panelW = panelW
+            panelW = panelW,
+            minRatio = if (strictVisualOnly) 0.58f else 0.45f
         )
 
-        if (discTop == null && !backdropOk) {
+        if (strictVisualOnly) {
+            if (discTop == null || !backdropOk) return null
+        } else if (discTop == null && !backdropOk) {
             return null
         }
 
-        val resolvedDiscTop = discTop ?: (cy2 + ((anchorY - cy2) * 0.68f).toInt())
+        val resolvedDiscTop = discTop ?: (cy2 + ((effectiveAnchorY - cy2) * 0.68f).toInt())
         val py1 = max(cy2 + 6, resolvedDiscTop - (panelW * 0.21f).toInt())
         val py2 = max(py1 + 16, min(h - 2, resolvedDiscTop - 3))
         val px1 = (panelLeft + panelW * 0.32f).toInt().coerceIn(0, w - 2)
@@ -129,7 +144,7 @@ object PodiumWinnerMatcher {
             return null
         }
 
-        val pTightBounds = computeTightBounds(podiumPoints, px1, py1, px2, py2)
+        val pTightBounds = computeDensityTrimmedBounds(podiumPoints, px1, py1, px2, py2)
         val podiumHsv = buildHueNeutralFeature(podiumPoints)
         val podiumSpatial = buildSpatialColorGrid(podiumPoints, pTightBounds)
 
@@ -187,7 +202,9 @@ object PodiumWinnerMatcher {
         val bestScore = cardScores[bestIdx]
         val margin = bestScore - cardScores[secondIdx]
 
-        if (bestScore < MIN_BEST_SCORE || margin < MIN_SCORE_MARGIN) {
+        val minScore = if (strictVisualOnly) MIN_BEST_SCORE_STRICT else MIN_BEST_SCORE_ANCHORED
+        val minMargin = if (strictVisualOnly) MIN_SCORE_MARGIN_STRICT else MIN_SCORE_MARGIN_ANCHORED
+        if (bestScore < minScore || margin < minMargin) {
             return null
         }
 
@@ -216,11 +233,23 @@ object PodiumWinnerMatcher {
 
     private data class IntBox(val left: Int, val top: Int, val right: Int, val bottom: Int)
 
-    private fun findThreeCardsBand(grid: PixelGrid, anchorY: Int): CardBand? {
+    private fun findThreeCardsBand(
+        grid: PixelGrid,
+        anchorY: Int,
+        broadFallback: Boolean
+    ): CardBand? {
         val w = grid.width
         val h = grid.height
-        val searchTop = max(0, anchorY - (0.68f * w).toInt())
-        val searchBottom = min(h - 1, max(searchTop + 16, anchorY - (0.18f * w).toInt()))
+        val searchTop = if (broadFallback) {
+            (h * 0.22f).toInt().coerceIn(0, h - 16)
+        } else {
+            max(0, anchorY - (0.68f * w).toInt())
+        }
+        val searchBottom = if (broadFallback) {
+            (h * 0.72f).toInt().coerceIn(searchTop + 16, h - 1)
+        } else {
+            min(h - 1, max(searchTop + 16, anchorY - (0.18f * w).toInt()))
+        }
 
         val brightRows = mutableListOf<Int>()
         val xStep = max(4, w / 160)
@@ -336,7 +365,7 @@ object PodiumWinnerMatcher {
                 val g = (p shr 8) and 0xFF
                 val b = p and 0xFF
                 steps++
-                if (b >= 195 && g >= 145 && r <= 195) {
+                if ((b >= 195 && g >= 145 && r <= 205) || (b >= 225 && g >= 200 && b >= r + 15)) {
                     cyanHits++
                 }
                 x += xStep
@@ -353,7 +382,8 @@ object PodiumWinnerMatcher {
         topY: Int,
         bottomY: Int,
         panelLeft: Int,
-        panelW: Int
+        panelW: Int,
+        minRatio: Float = 0.45f
     ): Boolean {
         val w = grid.width
         val h = grid.height
@@ -379,7 +409,7 @@ object PodiumWinnerMatcher {
             }
             y += yStep
         }
-        return total > 0 && blueHits.toFloat() / total.toFloat() >= 0.45f
+        return total > 0 && blueHits.toFloat() / total.toFloat() >= minRatio
     }
 
     private fun estimateCardBackgroundRgb(
@@ -424,6 +454,36 @@ object PodiumWinnerMatcher {
         if (g >= 75 || r >= 82 || b <= g + 48) return false
         val hue = rgbHueUnit(r, g, b)
         return hue in 0.56f..0.75f
+    }
+
+    private fun computeDensityTrimmedBounds(
+        points: List<FgPixel>,
+        fallbackLeft: Int,
+        fallbackTop: Int,
+        fallbackRight: Int,
+        fallbackBottom: Int
+    ): IntBox {
+        val tight = computeTightBounds(points, fallbackLeft, fallbackTop, fallbackRight, fallbackBottom)
+        if (points.size < 40) return tight
+        val bw = (tight.right - tight.left).coerceAtLeast(1)
+        val bh = (tight.bottom - tight.top).coerceAtLeast(1)
+        val colBins = IntArray(24)
+        val rowBins = IntArray(16)
+        for (p in points) {
+            colBins[((p.x - tight.left) * 24 / bw).coerceIn(0, 23)]++
+            rowBins[((p.y - tight.top) * 16 / bh).coerceIn(0, 15)]++
+        }
+        val colThresh = max(2, (colBins.maxOrNull() ?: 0) / 10)
+        val rowThresh = max(2, (rowBins.maxOrNull() ?: 0) / 10)
+        val cMin = (0 until 24).firstOrNull { colBins[it] >= colThresh } ?: 0
+        val cMax = (23 downTo 0).firstOrNull { colBins[it] >= colThresh } ?: 23
+        val rMin = (0 until 16).firstOrNull { rowBins[it] >= rowThresh } ?: 0
+        val rMax = (15 downTo 0).firstOrNull { rowBins[it] >= rowThresh } ?: 15
+        val left = tight.left + (cMin * bw) / 24
+        val right = (tight.left + ((cMax + 1) * bw) / 24).coerceAtLeast(left + 4)
+        val top = tight.top + (rMin * bh) / 16
+        val bottom = (tight.top + ((rMax + 1) * bh) / 16).coerceAtLeast(top + 4)
+        return IntBox(left, top, right, bottom)
     }
 
     private fun computeTightBounds(

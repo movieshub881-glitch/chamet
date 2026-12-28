@@ -293,7 +293,10 @@ class DashboardFragment : Fragment() {
                     val pred = state.prediction
                     if (pred != null) {
                         binding.txtLivePredictionSummary.text = buildString {
-                            append("AI Confidence: ${pred.confidenceLabel} (${pred.totalHistoryCount} rounds)\n")
+                            append("Engine: ${state.activeProviderBadge} | AI Confidence: ${pred.confidenceLabel} (${pred.totalHistoryCount} rounds)\n")
+                            if (pred.visionReason.isNotBlank()) {
+                                append("Vision Insight: ${pred.visionReason}\n")
+                            }
                             pred.predictions.forEachIndexed { idx, p ->
                                 append(
                                     String.format(

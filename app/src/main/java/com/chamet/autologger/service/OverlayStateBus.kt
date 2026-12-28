@@ -27,7 +27,9 @@ data class OverlayServiceState(
     val cleanedOcrDebugText: String = "",
     val prediction: AiPredictionResult? = null,
     val brainState: AiBrainState = AiBrainState(),
-    val lastCaptureTimeFormatted: String? = null
+    val lastCaptureTimeFormatted: String? = null,
+    val activeProviderBadge: String = "Local AI",
+    val visionInsightText: String = ""
 )
 
 object OverlayStateBus {

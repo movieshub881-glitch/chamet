@@ -39,7 +39,9 @@ data class AiPredictionResult(
     val brainStateSnapshot: AiBrainState,
     val totalHistoryCount: Int,
     val trackSpecificHistoryCount: Int,
-    val confidenceLabel: String
+    val confidenceLabel: String,
+    val providerName: String = "Local AI",
+    val visionReason: String = ""
 ) {
     val topPick: VehiclePrediction? get() = predictions.firstOrNull()
 }

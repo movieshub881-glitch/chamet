@@ -7,6 +7,7 @@ class LoggerPreferences(context: Context) {
 
     private val prefs: SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val keyStore = SecureApiKeyStore(context)
 
     var autoCaptureEnabled: Boolean
         get() = prefs.getBoolean(KEY_AUTO_CAPTURE, false)
@@ -40,6 +41,61 @@ class LoggerPreferences(context: Context) {
         get() = prefs.getInt(KEY_OVERLAY_HEIGHT_PX, UNSET_DIMEN)
         set(value) = prefs.edit().putInt(KEY_OVERLAY_HEIGHT_PX, value).apply()
 
+    // Hybrid Vision + Text AI Settings
+    var hybridCloudAiEnabled: Boolean
+        get() = prefs.getBoolean(KEY_HYBRID_CLOUD_AI_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_HYBRID_CLOUD_AI_ENABLED, value).apply()
+
+    var primaryAiProviderId: String
+        get() = prefs.getString(KEY_PRIMARY_AI_PROVIDER, DEFAULT_PRIMARY_PROVIDER)
+            ?: DEFAULT_PRIMARY_PROVIDER
+        set(value) = prefs.edit().putString(KEY_PRIMARY_AI_PROVIDER, value).apply()
+
+    var geminiEnabled: Boolean
+        get() = prefs.getBoolean(KEY_GEMINI_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_GEMINI_ENABLED, value).apply()
+
+    var geminiModel: String
+        get() = prefs.getString(KEY_GEMINI_MODEL, DEFAULT_GEMINI_MODEL)?.takeIf { it.isNotBlank() }
+            ?: DEFAULT_GEMINI_MODEL
+        set(value) = prefs.edit().putString(KEY_GEMINI_MODEL, value.trim().ifBlank { DEFAULT_GEMINI_MODEL }).apply()
+
+    var geminiApiKey: String
+        get() = keyStore.getSecret(KEY_SECRET_GEMINI)
+        set(value) = keyStore.putSecret(KEY_SECRET_GEMINI, value)
+
+    var openRouterEnabled: Boolean
+        get() = prefs.getBoolean(KEY_OPENROUTER_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_OPENROUTER_ENABLED, value).apply()
+
+    var openRouterModel: String
+        get() = prefs.getString(KEY_OPENROUTER_MODEL, DEFAULT_OPENROUTER_MODEL)?.takeIf { it.isNotBlank() }
+            ?: DEFAULT_OPENROUTER_MODEL
+        set(value) = prefs.edit().putString(KEY_OPENROUTER_MODEL, value.trim().ifBlank { DEFAULT_OPENROUTER_MODEL }).apply()
+
+    var openRouterApiKey: String
+        get() = keyStore.getSecret(KEY_SECRET_OPENROUTER)
+        set(value) = keyStore.putSecret(KEY_SECRET_OPENROUTER, value)
+
+    var groqEnabled: Boolean
+        get() = prefs.getBoolean(KEY_GROQ_ENABLED, true)
+        set(value) = prefs.edit().putBoolean(KEY_GROQ_ENABLED, value).apply()
+
+    var groqModel: String
+        get() = prefs.getString(KEY_GROQ_MODEL, DEFAULT_GROQ_MODEL)?.takeIf { it.isNotBlank() }
+            ?: DEFAULT_GROQ_MODEL
+        set(value) = prefs.edit().putString(KEY_GROQ_MODEL, value.trim().ifBlank { DEFAULT_GROQ_MODEL }).apply()
+
+    var groqApiKey: String
+        get() = keyStore.getSecret(KEY_SECRET_GROQ)
+        set(value) = keyStore.putSecret(KEY_SECRET_GROQ, value)
+
+    fun hasAnyConfiguredCloudProvider(): Boolean {
+        return (geminiEnabled && geminiApiKey.isNotBlank()) ||
+            (openRouterEnabled && openRouterApiKey.isNotBlank()) ||
+            (groqEnabled && groqApiKey.isNotBlank())
+    }
+
     companion object {
         private const val PREFS_NAME = "chamet_logger_prefs"
         private const val KEY_AUTO_CAPTURE = "auto_capture_enabled"
@@ -50,7 +106,25 @@ class LoggerPreferences(context: Context) {
         private const val KEY_OVERLAY_Y = "overlay_y"
         private const val KEY_OVERLAY_WIDTH_PX = "overlay_width_px"
         private const val KEY_OVERLAY_HEIGHT_PX = "overlay_height_px"
+
+        private const val KEY_HYBRID_CLOUD_AI_ENABLED = "hybrid_cloud_ai_enabled"
+        private const val KEY_PRIMARY_AI_PROVIDER = "primary_ai_provider_id"
+        private const val KEY_GEMINI_ENABLED = "gemini_enabled"
+        private const val KEY_GEMINI_MODEL = "gemini_model"
+        private const val KEY_OPENROUTER_ENABLED = "openrouter_enabled"
+        private const val KEY_OPENROUTER_MODEL = "openrouter_model"
+        private const val KEY_GROQ_ENABLED = "groq_enabled"
+        private const val KEY_GROQ_MODEL = "groq_model"
+
+        private const val KEY_SECRET_GEMINI = "api_key_gemini"
+        private const val KEY_SECRET_OPENROUTER = "api_key_openrouter"
+        private const val KEY_SECRET_GROQ = "api_key_groq"
+
         const val DEFAULT_INTERVAL_MS = 3000L
         const val UNSET_DIMEN = -1
+        const val DEFAULT_PRIMARY_PROVIDER = "GEMINI"
+        const val DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+        const val DEFAULT_OPENROUTER_MODEL = "qwen/qwen2.5-vl-72b-instruct:free"
+        const val DEFAULT_GROQ_MODEL = "meta-llama/llama-4-scout-17b-16e-instruct"
     }
 }

@@ -346,6 +346,105 @@ class RaceSessionTracker(
         )
     }
 
+    /**
+     * Merges a Cloud Vision AI JSON prediction into the active session before race end.
+     * Preserves local 6-factor metadata per candidate so AI brain online weight updates keep
+     * working when the race winner is subsequently logged.
+     */
+    fun applyCloudVisionPrediction(
+        cloudPrediction: com.chamet.autologger.ai.cloud.ParsedVisionPrediction,
+        providerBadgeName: String,
+        history: List<RaceRound>,
+        brainState: AiBrainState
+    ): SessionFrameUpdate? {
+        if (roundJustCompleted) return null
+
+        val targetTrack = currentTrack ?: cloudPrediction.detectedTrack ?: return null
+        val targetSlot = (currentSlot ?: cloudPrediction.detectedSlot)?.takeIf { it in 1..3 } ?: 1
+        val targetLineup = when {
+            currentLineup.size == 3 -> currentLineup
+            cloudPrediction.detectedCars.size == 3 -> cloudPrediction.detectedCars
+            else -> return null
+        }
+
+        // Adopt any OCR-missing track/slot/lineup discovered visually by Vision AI
+        if (currentTrack == null || currentSlot == null || currentLineup.size < 3) {
+            consensusBuffer.applyManualOverride(
+                track = targetTrack.takeIf { currentTrack == null },
+                slot = targetSlot.takeIf { currentSlot == null },
+                lineup = targetLineup.takeIf { currentLineup.size < 3 }
+            )
+            currentTrack = targetTrack
+            currentSlot = targetSlot
+            currentLineup = targetLineup
+        }
+
+        val localBaseline = aiEngine.predict(
+            trackType = targetTrack,
+            trackSlot = targetSlot,
+            candidates = targetLineup,
+            history = history,
+            brainState = brainState
+        )
+
+        val mergedVehicles = localBaseline.predictions.map { basePred ->
+            val cloudPct = cloudPrediction.probabilities[basePred.vehicle]
+                ?: basePred.winProbabilityPercent
+            basePred.copy(
+                winProbabilityPercent = cloudPct,
+                reasonTag = if (basePred.vehicle == cloudPrediction.predictedWinner &&
+                    cloudPrediction.reason.isNotBlank()
+                ) {
+                    cloudPrediction.reason
+                } else {
+                    basePred.reasonTag
+                }
+            )
+        }.sortedByDescending { it.winProbabilityPercent }
+
+        // Align explicit winner preference on identical ties
+        val topAdjusted = if (mergedVehicles.firstOrNull()?.vehicle != cloudPrediction.predictedWinner) {
+            val winnerItem = mergedVehicles.firstOrNull { it.vehicle == cloudPrediction.predictedWinner }
+            val topItem = mergedVehicles.firstOrNull()
+            if (winnerItem != null && topItem != null &&
+                kotlin.math.abs(winnerItem.winProbabilityPercent - topItem.winProbabilityPercent) < 0.05
+            ) {
+                listOf(winnerItem) + mergedVehicles.filter { it.vehicle != winnerItem.vehicle }
+            } else {
+                mergedVehicles
+            }
+        } else {
+            mergedVehicles
+        }
+
+        val mergedResult = localBaseline.copy(
+            predictions = topAdjusted,
+            confidenceLabel = cloudPrediction.confidence,
+            providerName = providerBadgeName,
+            visionReason = cloudPrediction.reason
+        ).also { lastPrediction = it }
+
+        return SessionFrameUpdate(
+            status = FrameStatus.LIVE_PREDICTION_READY,
+            statusMessage = "$providerBadgeName • ${targetTrack.name}-$targetSlot",
+            activeTrack = targetTrack,
+            activeSlot = targetSlot,
+            activeLineup = targetLineup,
+            detectedWinner = null,
+            prediction = mergedResult,
+            loggedRound = null,
+            updatedBrainState = null,
+            ocrConfidencePercent = 100,
+            consensusInfo = providerBadgeName,
+            rawOcrDebugText = "",
+            cleanedOcrDebugText = "$providerBadgeName: ${targetTrack.name}-$targetSlot | ${
+                topAdjusted.joinToString(", ") {
+                    "${it.vehicle.name}=${String.format(Locale.US, "%.0f%%", it.winProbabilityPercent)}"
+                }
+            }"
+        )
+    }
+
     fun logManualWinner(
         winner: VehicleType,
         history: List<RaceRound>,

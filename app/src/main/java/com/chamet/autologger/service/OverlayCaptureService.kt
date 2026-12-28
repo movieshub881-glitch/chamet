@@ -39,6 +39,10 @@ import com.chamet.autologger.ChametAutoLoggerApp
 import com.chamet.autologger.R
 import com.chamet.autologger.ai.AiPredictionResult
 import com.chamet.autologger.ai.AiScoringEngine
+import com.chamet.autologger.ai.cloud.AiProvider
+import com.chamet.autologger.ai.cloud.HybridCloudOutcome
+import com.chamet.autologger.ai.cloud.HybridVisionPromptPayload
+import com.chamet.autologger.ai.cloud.VisionAiPromptBuilder
 import com.chamet.autologger.data.local.LoggerPreferences
 import com.chamet.autologger.domain.model.AiBrainState
 import com.chamet.autologger.domain.model.TrackType
@@ -46,6 +50,7 @@ import com.chamet.autologger.domain.model.VehicleType
 import com.chamet.autologger.ocr.BitmapPreprocessor
 import com.chamet.autologger.ocr.FrameStatus
 import com.chamet.autologger.ocr.MlKitTextScanner
+import com.chamet.autologger.ocr.ParsedOcrFrame
 import com.chamet.autologger.ocr.PodiumWinnerMatcher
 import com.chamet.autologger.ocr.RaceSessionTracker
 import com.chamet.autologger.ocr.SessionFrameUpdate
@@ -75,6 +80,10 @@ class OverlayCaptureService : LifecycleService() {
     private var isExpanded: Boolean = false
 
     private var autoCaptureJob: Job? = null
+    private var cloudAnalysisJob: Job? = null
+    private var lastCloudAnalyzedSignature: String? = null
+    private var lastCloudAttemptAtMillis: Long = 0L
+    private var activeRoundGeneration: Long = 0L
     private val captureMutex = Mutex()
     private var isUpdatingSwitchesProgrammatically = false
     private var lastNotificationSummary: String? = null
@@ -99,7 +108,9 @@ class OverlayCaptureService : LifecycleService() {
     private var btnChipCar3: MaterialButton? = null
     private var txtWinnerBanner: TextView? = null
     private var txtTopPickBadge: TextView? = null
+    private var txtProviderBadge: TextView? = null
     private var txtConfidenceBadge: TextView? = null
+    private var txtVisionReason: TextView? = null
     private var txtPredEmpty: TextView? = null
     private var predRow1: View? = null
     private var predRow2: View? = null
@@ -134,11 +145,23 @@ class OverlayCaptureService : LifecycleService() {
         screenCaptureController = ScreenCaptureController()
         textScanner = MlKitTextScanner()
 
+        val configuredChain = if (app.preferences.hybridCloudAiEnabled && app.preferences.hasAnyConfiguredCloudProvider()) {
+            app.multiProviderAiManager.resolveOrderedCloudChain(
+                configs = app.multiProviderAiManager.buildConfigsFromPreferences(app.preferences),
+                primaryProvider = AiProvider.fromId(app.preferences.primaryAiProviderId)
+            )
+        } else {
+            emptyList()
+        }
+        val initialProviderBadge = configuredChain.firstOrNull()?.provider?.badgeName
+            ?: AiProvider.LOCAL_AI.badgeName
+
         OverlayStateBus.update {
             it.copy(
                 isServiceRunning = true,
                 isDebugOcrEnabled = app.preferences.debugOcrOverlayEnabled,
-                statusMessage = "Overlay active"
+                statusMessage = "Overlay active",
+                activeProviderBadge = initialProviderBadge
             )
         }
 
@@ -223,6 +246,8 @@ class OverlayCaptureService : LifecycleService() {
     override fun onDestroy() {
         autoCaptureJob?.cancel()
         autoCaptureJob = null
+        cloudAnalysisJob?.cancel()
+        cloudAnalysisJob = null
         screenCaptureController.stop()
         textScanner.close()
         removeOverlayView()
@@ -453,6 +478,21 @@ class OverlayCaptureService : LifecycleService() {
         refreshOverlayUi()
     }
 
+    private data class PendingCloudRequest(
+        val signature: String,
+        val generation: Long,
+        val prompts: HybridVisionPromptPayload,
+        val imageBase64Jpeg: String?,
+        val fallbackTrack: TrackType?,
+        val fallbackSlot: Int?,
+        val fallbackLineup: List<VehicleType>
+    )
+
+    private data class ProcessedFrameBundle(
+        val update: SessionFrameUpdate,
+        val cloudRequest: PendingCloudRequest?
+    )
+
     private suspend fun performCaptureAndAnalyze(isAutoCapture: Boolean) {
         if (!screenCaptureController.isActive) {
             if (!isAutoCapture) {
@@ -472,7 +512,7 @@ class OverlayCaptureService : LifecycleService() {
         captureMutex.withLock {
             try {
                 val framesToScan = if (isAutoCapture) 1 else 2
-                var lastUpdate: SessionFrameUpdate? = null
+                var lastBundle: ProcessedFrameBundle? = null
 
                 for (pass in 1..framesToScan) {
                     val overlayBounds = withContext(Dispatchers.Main) {
@@ -481,7 +521,7 @@ class OverlayCaptureService : LifecycleService() {
                     val rawBitmap = screenCaptureController.captureBitmap(timeoutMs = 750L)
 
                     if (rawBitmap == null) {
-                        if (!isAutoCapture && pass == 1 && lastUpdate == null) {
+                        if (!isAutoCapture && pass == 1 && lastBundle == null) {
                             OverlayStateBus.update {
                                 it.copy(
                                     isScanning = false,
@@ -494,14 +534,14 @@ class OverlayCaptureService : LifecycleService() {
                         continue
                     }
 
-                    val update = processSingleBitmapInMemory(
+                    val bundle = processSingleBitmapInMemory(
                         rawBitmap = rawBitmap,
                         isAutoCapture = isAutoCapture,
                         overlayBoundsInScreen = overlayBounds
                     )
-                    lastUpdate = update
+                    lastBundle = bundle
 
-                    if (update.status == FrameStatus.ROUND_LOGGED) {
+                    if (bundle.update.status == FrameStatus.ROUND_LOGGED) {
                         break
                     }
 
@@ -510,9 +550,12 @@ class OverlayCaptureService : LifecycleService() {
                     }
                 }
 
-                lastUpdate?.let { update ->
+                lastBundle?.let { bundle ->
                     val timeStr = RaceSessionTracker.formatTimestamp(System.currentTimeMillis())
-                    applySessionUpdate(update, timeStr)
+                    applySessionUpdate(bundle.update, timeStr)
+                    bundle.cloudRequest?.let { req ->
+                        launchCloudVisionAnalysis(req)
+                    }
                 }
             } catch (t: Throwable) {
                 Log.e(TAG_OCR, "Capture pipeline error", t)
@@ -551,7 +594,7 @@ class OverlayCaptureService : LifecycleService() {
         rawBitmap: Bitmap,
         isAutoCapture: Boolean,
         overlayBoundsInScreen: Rect?
-    ): SessionFrameUpdate {
+    ): ProcessedFrameBundle {
         var framePair: BitmapPreprocessor.PreparedFramePair? = null
         try {
             val useContrast = app.preferences.contrastEnhancementEnabled
@@ -668,7 +711,27 @@ class OverlayCaptureService : LifecycleService() {
                 }
             }
 
-            return update
+            var cloudRequest: PendingCloudRequest? = null
+            if (update.status == FrameStatus.ROUND_LOGGED || update.detectedWinner != null) {
+                cloudAnalysisJob?.cancel()
+                activeRoundGeneration++
+                lastCloudAnalyzedSignature = null
+            } else {
+                cloudRequest = maybeBuildCloudRequest(
+                    colorBitmap = colorBitmap,
+                    update = update,
+                    parsed = parsed,
+                    history = history,
+                    brain = brain,
+                    isAutoCapture = isAutoCapture,
+                    nowMillis = now
+                )
+            }
+
+            return ProcessedFrameBundle(
+                update = update,
+                cloudRequest = cloudRequest
+            )
         } finally {
             if (!rawBitmap.isRecycled) {
                 rawBitmap.recycle()
@@ -679,6 +742,135 @@ class OverlayCaptureService : LifecycleService() {
                 }
                 if (pair.colorBitmap !== pair.ocrBitmap && !pair.colorBitmap.isRecycled) {
                     pair.colorBitmap.recycle()
+                }
+            }
+        }
+    }
+
+    private suspend fun maybeBuildCloudRequest(
+        colorBitmap: Bitmap,
+        update: SessionFrameUpdate,
+        parsed: ParsedOcrFrame,
+        history: List<com.chamet.autologger.domain.model.RaceRound>,
+        brain: AiBrainState,
+        isAutoCapture: Boolean,
+        nowMillis: Long
+    ): PendingCloudRequest? {
+        if (!app.preferences.hybridCloudAiEnabled) return null
+        val primary = AiProvider.fromId(app.preferences.primaryAiProviderId)
+        if (primary == AiProvider.LOCAL_AI || !app.preferences.hasAnyConfiguredCloudProvider()) {
+            return null
+        }
+        if (update.detectedWinner != null) return null
+
+        val hasCompleteRace = update.activeTrack != null && update.activeLineup.size == 3
+        val hasCandidateSignals = parsed.trackType != null || parsed.vehicles.size >= 2
+        if (!isAutoCapture) {
+            if (!hasCompleteRace && !hasCandidateSignals && parsed.rawText.isBlank()) return null
+        } else {
+            if (!hasCompleteRace && !hasCandidateSignals) return null
+        }
+
+        val signature = buildString {
+            append(update.activeTrack?.name ?: parsed.trackType?.name ?: "?")
+            append("-")
+            append(update.activeSlot ?: parsed.trackSlot ?: "?")
+            append("-")
+            val cars = update.activeLineup.takeIf { it.size == 3 } ?: parsed.vehicles
+            append(cars.joinToString(",") { it.name })
+        }
+
+        if (isAutoCapture) {
+            if (signature == lastCloudAnalyzedSignature) return null
+            if (!hasCompleteRace && (nowMillis - lastCloudAttemptAtMillis) < IDLE_CLOUD_PROBE_INTERVAL_MS) {
+                return null
+            }
+        }
+
+        val jpegBase64 = withContext(Dispatchers.Default) {
+            BitmapPreprocessor.encodeMaskedJpegBase64(
+                maskedColorBitmap = colorBitmap,
+                maxDimensionPx = BitmapPreprocessor.DEFAULT_VISION_MAX_DIM_PX,
+                jpegQuality = BitmapPreprocessor.DEFAULT_VISION_JPEG_QUALITY
+            )
+        } ?: return null
+
+        val prompts = withContext(Dispatchers.Default) {
+            VisionAiPromptBuilder.buildPrompts(
+                ocrTrack = update.activeTrack ?: parsed.trackType,
+                ocrSlot = update.activeSlot ?: parsed.trackSlot,
+                ocrLineup = update.activeLineup.takeIf { it.size == 3 } ?: parsed.vehicles,
+                rawOcrText = parsed.rawText,
+                history = history,
+                brainState = brain,
+                localPrediction = update.prediction
+            )
+        }
+
+        return PendingCloudRequest(
+            signature = signature,
+            generation = activeRoundGeneration,
+            prompts = prompts,
+            imageBase64Jpeg = jpegBase64,
+            fallbackTrack = update.activeTrack ?: parsed.trackType,
+            fallbackSlot = update.activeSlot ?: parsed.trackSlot,
+            fallbackLineup = update.activeLineup.takeIf { it.size == 3 } ?: parsed.vehicles
+        )
+    }
+
+    private fun launchCloudVisionAnalysis(request: PendingCloudRequest) {
+        cloudAnalysisJob?.cancel()
+        lastCloudAttemptAtMillis = System.currentTimeMillis()
+        cloudAnalysisJob = lifecycleScope.launch {
+            val configs = app.multiProviderAiManager.buildConfigsFromPreferences(app.preferences)
+            val primary = AiProvider.fromId(app.preferences.primaryAiProviderId)
+            val outcome = app.multiProviderAiManager.analyzeRaceWithFallback(
+                prompts = request.prompts,
+                imageBase64Jpeg = request.imageBase64Jpeg,
+                configs = configs,
+                primaryProvider = primary,
+                fallbackTrack = request.fallbackTrack,
+                fallbackSlot = request.fallbackSlot,
+                fallbackLineup = request.fallbackLineup
+            )
+
+            if (request.generation != activeRoundGeneration) return@launch
+            if (OverlayStateBus.state.value.detectedWinner != null) return@launch
+
+            lastCloudAnalyzedSignature = request.signature
+
+            when (outcome) {
+                is HybridCloudOutcome.CloudSuccess -> {
+                    val history = withContext(Dispatchers.IO) {
+                        app.repository.getAllRoundsOnce()
+                    }
+                    val brain = withContext(Dispatchers.IO) {
+                        app.repository.getAiBrainStateOnce()
+                    }
+                    val mergedUpdate = withContext(Dispatchers.Default) {
+                        app.sessionTracker.applyCloudVisionPrediction(
+                            cloudPrediction = outcome.prediction,
+                            providerBadgeName = outcome.provider.badgeName,
+                            history = history,
+                            brainState = brain
+                        )
+                    }
+                    if (mergedUpdate != null && request.generation == activeRoundGeneration) {
+                        applySessionUpdate(
+                            mergedUpdate,
+                            RaceSessionTracker.formatTimestamp(System.currentTimeMillis())
+                        )
+                    }
+                }
+
+                is HybridCloudOutcome.FallbackLocal -> {
+                    OverlayStateBus.update { prev ->
+                        prev.copy(
+                            activeProviderBadge = AiProvider.LOCAL_AI.badgeName,
+                            visionInsightText = ""
+                        )
+                    }
+                    refreshOverlayUi()
                 }
             }
         }
@@ -719,6 +911,9 @@ class OverlayCaptureService : LifecycleService() {
         slot: Int? = null,
         lineup: List<VehicleType>? = null
     ) {
+        cloudAnalysisJob?.cancel()
+        activeRoundGeneration++
+        lastCloudAnalyzedSignature = null
         lifecycleScope.launch {
             val history = withContext(Dispatchers.IO) { app.repository.getAllRoundsOnce() }
             val brain = withContext(Dispatchers.IO) { app.repository.getAiBrainStateOnce() }
@@ -738,6 +933,10 @@ class OverlayCaptureService : LifecycleService() {
     private fun quickSaveWinner(carIndex: Int) {
         val lineup = OverlayStateBus.state.value.activeLineup
         val winner = lineup.getOrNull(carIndex) ?: return
+
+        cloudAnalysisJob?.cancel()
+        activeRoundGeneration++
+        lastCloudAnalyzedSignature = null
 
         lifecycleScope.launch {
             val history = withContext(Dispatchers.IO) { app.repository.getAllRoundsOnce() }
@@ -767,6 +966,9 @@ class OverlayCaptureService : LifecycleService() {
 
     private fun applySessionUpdate(update: SessionFrameUpdate, timeStr: String) {
         OverlayStateBus.update { prev ->
+            val resolvedProvider = update.prediction?.providerName
+                ?: prev.activeProviderBadge.takeIf { it.isNotBlank() }
+                ?: AiProvider.LOCAL_AI.badgeName
             prev.copy(
                 isScanning = false,
                 status = update.status,
@@ -781,7 +983,9 @@ class OverlayCaptureService : LifecycleService() {
                 consensusInfo = update.consensusInfo,
                 rawOcrDebugText = update.rawOcrDebugText,
                 cleanedOcrDebugText = update.cleanedOcrDebugText,
-                lastCaptureTimeFormatted = timeStr
+                lastCaptureTimeFormatted = timeStr,
+                activeProviderBadge = resolvedProvider,
+                visionInsightText = update.prediction?.visionReason.orEmpty()
             )
         }
         refreshOverlayUi()
@@ -843,7 +1047,9 @@ class OverlayCaptureService : LifecycleService() {
         btnChipCar3 = view.findViewById(R.id.btnChipCar3)
         txtWinnerBanner = view.findViewById(R.id.txtOverlayWinner)
         txtTopPickBadge = view.findViewById(R.id.txtOverlayTopPickBadge)
+        txtProviderBadge = view.findViewById(R.id.txtOverlayProviderBadge)
         txtConfidenceBadge = view.findViewById(R.id.txtOverlayConfidence)
+        txtVisionReason = view.findViewById(R.id.txtOverlayVisionReason)
         txtPredEmpty = view.findViewById(R.id.txtPredictionEmpty)
 
         predRow1 = view.findViewById(R.id.predRow1)
@@ -1210,10 +1416,33 @@ class OverlayCaptureService : LifecycleService() {
             setTextIfChanged(txtDebugRawOcr, "RAW: $compactRaw")
         }
 
-        bindPredictionRows(state.prediction)
+        bindPredictionRows(
+            prediction = state.prediction,
+            activeProviderBadge = state.activeProviderBadge,
+            visionInsight = state.visionInsightText
+        )
     }
 
-    private fun bindPredictionRows(prediction: AiPredictionResult?) {
+    private fun bindPredictionRows(
+        prediction: AiPredictionResult?,
+        activeProviderBadge: String,
+        visionInsight: String
+    ) {
+        val displayedProvider = (prediction?.providerName?.takeIf { it.isNotBlank() }
+            ?: activeProviderBadge.takeIf { it.isNotBlank() }
+            ?: AiProvider.LOCAL_AI.badgeName)
+        setTextIfChanged(txtProviderBadge, displayedProvider)
+        val providerColorRes = when (displayedProvider) {
+            AiProvider.GEMINI.badgeName -> R.color.accent_cyan
+            AiProvider.OPENROUTER.badgeName -> R.color.accent_emerald
+            AiProvider.GROQ.badgeName -> R.color.accent_violet
+            else -> R.color.accent_amber
+        }
+        setTextColorIfChanged(
+            txtProviderBadge,
+            androidx.core.content.ContextCompat.getColor(this, providerColorRes)
+        )
+
         if (prediction == null || prediction.predictions.isEmpty()) {
             setTextIfChanged(txtTopPickBadge, "AI Prediction")
             setTextIfChanged(txtConfidenceBadge, "IDLE")
@@ -1221,6 +1450,7 @@ class OverlayCaptureService : LifecycleService() {
                 txtConfidenceBadge,
                 androidx.core.content.ContextCompat.getColor(this, R.color.accent_amber)
             )
+            setVisibilityIfChanged(txtVisionReason, View.GONE)
             setVisibilityIfChanged(txtPredEmpty, View.VISIBLE)
             setVisibilityIfChanged(predRow1, View.GONE)
             setVisibilityIfChanged(predRow2, View.GONE)
@@ -1245,6 +1475,15 @@ class OverlayCaptureService : LifecycleService() {
                 androidx.core.content.ContextCompat.getColor(this, R.color.accent_rose)
         }
         setTextColorIfChanged(txtConfidenceBadge, badgeColor)
+
+        val reasonToShow = prediction.visionReason.ifBlank { visionInsight }
+        if (reasonToShow.isNotBlank()) {
+            setVisibilityIfChanged(txtVisionReason, View.VISIBLE)
+            setTextIfChanged(txtVisionReason, reasonToShow)
+        } else {
+            setVisibilityIfChanged(txtVisionReason, View.GONE)
+        }
+
         setVisibilityIfChanged(txtPredEmpty, View.GONE)
 
         val rows = listOf(
@@ -1416,6 +1655,7 @@ class OverlayCaptureService : LifecycleService() {
         private const val TAG_OCR = "ChametOCR"
         private const val NOTIFICATION_ID = 4107
         private const val ACTIVE_RACE_POLL_MS = 1500L
+        private const val IDLE_CLOUD_PROBE_INTERVAL_MS = 9_000L
 
         const val ACTION_START_OVERLAY = "com.chamet.autologger.action.START_OVERLAY"
         const val ACTION_START_PROJECTION = "com.chamet.autologger.action.START_PROJECTION"

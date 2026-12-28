@@ -367,6 +367,21 @@
                         android:textStyle="bold" />
 
                     <TextView
+                        android:id="@+id/txtOverlayProviderBadge"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="4dp"
+                        android:background="@color/bg_surface_elevated"
+                        android:gravity="center"
+                        android:maxLines="1"
+                        android:paddingHorizontal="5dp"
+                        android:paddingVertical="1dp"
+                        android:text="Local AI"
+                        android:textColor="@color/accent_cyan"
+                        android:textSize="9sp"
+                        android:textStyle="bold" />
+
+                    <TextView
                         android:id="@+id/txtOverlayConfidence"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
@@ -378,6 +393,18 @@
                         android:textSize="9.5sp"
                         android:textStyle="bold" />
                 </LinearLayout>
+
+                <TextView
+                    android:id="@+id/txtOverlayVisionReason"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:ellipsize="end"
+                    android:maxLines="2"
+                    android:text=""
+                    android:textColor="@color/text_secondary"
+                    android:textSize="9.5sp"
+                    android:visibility="gone" />
 
                 <LinearLayout
                     android:id="@+id/predictionListContainer"

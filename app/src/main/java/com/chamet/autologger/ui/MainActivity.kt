@@ -36,6 +36,10 @@ class MainActivity : AppCompatActivity() {
                     showFragment(InsightsFragment(), TAG_INSIGHTS)
                     true
                 }
+                R.id.nav_ai_settings -> {
+                    showFragment(AiSettingsFragment(), TAG_AI_SETTINGS)
+                    true
+                }
                 else -> false
             }
         }
@@ -45,6 +49,7 @@ class MainActivity : AppCompatActivity() {
             when (startTab) {
                 TAB_HISTORY -> binding.bottomNav.selectedItemId = R.id.nav_history
                 TAB_INSIGHTS -> binding.bottomNav.selectedItemId = R.id.nav_insights
+                TAB_AI_SETTINGS -> binding.bottomNav.selectedItemId = R.id.nav_ai_settings
                 else -> binding.bottomNav.selectedItemId = R.id.nav_dashboard
             }
         }
@@ -57,6 +62,7 @@ class MainActivity : AppCompatActivity() {
         when (intent.getStringExtra(EXTRA_OPEN_TAB)) {
             TAB_HISTORY -> binding.bottomNav.selectedItemId = R.id.nav_history
             TAB_INSIGHTS -> binding.bottomNav.selectedItemId = R.id.nav_insights
+            TAB_AI_SETTINGS -> binding.bottomNav.selectedItemId = R.id.nav_ai_settings
         }
     }
 
@@ -82,9 +88,11 @@ class MainActivity : AppCompatActivity() {
         const val TAB_DASHBOARD = "dashboard"
         const val TAB_HISTORY = "history"
         const val TAB_INSIGHTS = "insights"
+        const val TAB_AI_SETTINGS = "ai_settings"
 
         private const val TAG_DASHBOARD = "tag_dashboard"
         private const val TAG_HISTORY = "tag_history"
         private const val TAG_INSIGHTS = "tag_insights"
+        private const val TAG_AI_SETTINGS = "tag_ai_settings"
     }
 }

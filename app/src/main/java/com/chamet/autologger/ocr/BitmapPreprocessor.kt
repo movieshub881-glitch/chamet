@@ -179,6 +179,65 @@ object BitmapPreprocessor {
         )
     }
 
+    /**
+     * Computes scaled dimensions bounding max(width, height) <= [maxDimensionPx] without upscaling.
+     * Safe for JVM unit testing.
+     */
+    fun computeScaledDimensions(
+        width: Int,
+        height: Int,
+        maxDimensionPx: Int = DEFAULT_VISION_MAX_DIM_PX
+    ): Pair<Int, Int> {
+        if (width <= 0 || height <= 0) return 1 to 1
+        val ceiling = maxDimensionPx.coerceAtLeast(64)
+        val maxSide = maxOf(width, height)
+        if (maxSide <= ceiling) return width to height
+        val scale = ceiling.toFloat() / maxSide.toFloat()
+        val targetW = (width * scale).toInt().coerceAtLeast(1)
+        val targetH = (height * scale).toInt().coerceAtLeast(1)
+        return targetW to targetH
+    }
+
+    /**
+     * Compresses an already-masked color bitmap into a Base64-encoded JPEG scaled to ~720px max
+     * side strictly in memory, immediately recycling any temporary scaled bitmap.
+     */
+    fun encodeMaskedJpegBase64(
+        maskedColorBitmap: Bitmap,
+        maxDimensionPx: Int = DEFAULT_VISION_MAX_DIM_PX,
+        jpegQuality: Int = DEFAULT_VISION_JPEG_QUALITY
+    ): String? {
+        if (maskedColorBitmap.isRecycled) return null
+        val (targetW, targetH) = computeScaledDimensions(
+            width = maskedColorBitmap.width,
+            height = maskedColorBitmap.height,
+            maxDimensionPx = maxDimensionPx
+        )
+        var scaledTemp: Bitmap? = null
+        return try {
+            val encodeSource = if (targetW != maskedColorBitmap.width || targetH != maskedColorBitmap.height) {
+                Bitmap.createScaledBitmap(maskedColorBitmap, targetW, targetH, true).also {
+                    if (it !== maskedColorBitmap) scaledTemp = it
+                }
+            } else {
+                maskedColorBitmap
+            }
+            val baos = java.io.ByteArrayOutputStream()
+            encodeSource.compress(
+                Bitmap.CompressFormat.JPEG,
+                jpegQuality.coerceIn(40, 95),
+                baos
+            )
+            android.util.Base64.encodeToString(baos.toByteArray(), android.util.Base64.NO_WRAP)
+        } catch (_: Throwable) {
+            null
+        } finally {
+            scaledTemp?.let { tmp ->
+                if (!tmp.isRecycled) tmp.recycle()
+            }
+        }
+    }
+
     fun prepareForOcr(
         source: Bitmap,
         cropSystemBars: Boolean = true,
@@ -196,4 +255,7 @@ object BitmapPreprocessor {
         }
         return pair.ocrBitmap
     }
+
+    const val DEFAULT_VISION_MAX_DIM_PX = 720
+    const val DEFAULT_VISION_JPEG_QUALITY = 76
 }

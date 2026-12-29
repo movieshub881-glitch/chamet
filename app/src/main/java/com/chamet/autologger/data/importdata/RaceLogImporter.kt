@@ -140,7 +140,8 @@ object RaceLogImporter {
         currentBrain: AiBrainState,
         trainAi: Boolean,
         aiEngine: AiScoringEngine = AiScoringEngine(),
-        fallbackAnchorMillis: Long = System.currentTimeMillis()
+        fallbackAnchorMillis: Long = System.currentTimeMillis(),
+        speedMatrix: com.chamet.autologger.domain.model.SpeedMatrix = com.chamet.autologger.domain.model.SpeedMatrix.DEFAULT
     ): PreparedImportResult {
         val trimmed = rawText.trim()
         if (trimmed.isEmpty()) {
@@ -161,7 +162,8 @@ object RaceLogImporter {
                 existingRounds = existingRounds,
                 currentBrain = currentBrain,
                 trainAi = trainAi,
-                aiEngine = aiEngine
+                aiEngine = aiEngine,
+                speedMatrix = speedMatrix
             )
         }
 
@@ -186,7 +188,8 @@ object RaceLogImporter {
             currentBrain = currentBrain,
             trainAi = trainAi,
             aiEngine = aiEngine,
-            jsonBackupBrain = null
+            jsonBackupBrain = null,
+            speedMatrix = speedMatrix
         )
     }
 
@@ -195,7 +198,8 @@ object RaceLogImporter {
         existingRounds: List<RaceRound>,
         currentBrain: AiBrainState,
         trainAi: Boolean,
-        aiEngine: AiScoringEngine
+        aiEngine: AiScoringEngine,
+        speedMatrix: com.chamet.autologger.domain.model.SpeedMatrix
     ): PreparedImportResult {
         return when (val parsed = BackupJsonCodec.parseBackup(rawJson)) {
             is BackupParseResult.Failure -> PreparedImportResult(
@@ -221,7 +225,8 @@ object RaceLogImporter {
                     currentBrain = currentBrain,
                     trainAi = trainAi,
                     aiEngine = aiEngine,
-                    jsonBackupBrain = parsed.payload.brainState
+                    jsonBackupBrain = parsed.payload.brainState,
+                    speedMatrix = speedMatrix
                 )
             }
         }
@@ -234,7 +239,8 @@ object RaceLogImporter {
         currentBrain: AiBrainState,
         trainAi: Boolean,
         aiEngine: AiScoringEngine,
-        jsonBackupBrain: AiBrainState?
+        jsonBackupBrain: AiBrainState?,
+        speedMatrix: com.chamet.autologger.domain.model.SpeedMatrix
     ): PreparedImportResult {
         val existingSecondKeys = HashSet<ExactTimestampDedupKey>(existingRounds.size * 2)
         val existingMinuteKeys = HashSet<ExactTimestampDedupKey>(existingRounds.size * 2)
@@ -303,11 +309,20 @@ object RaceLogImporter {
             )
         }
 
-        // Replay new rounds in chronological order so AI learns progressively
+        // Replay new rounds in chronological order so Council + HiddenTrackPredictor + SelfTrainer learn together
         val chronologicalNew = uniqueRounds.sortedBy { it.timestampMillis }
-        val rollingHistory = existingRounds.toMutableList()
+        val rollingHistory = existingRounds.sortedWith(compareBy({ it.timestampMillis }, { it.id })).toMutableList()
         var brain = currentBrain
+        val selfTrainer = com.chamet.autologger.ai.SelfTrainer()
         val trainedRounds = ArrayList<RaceRound>(chronologicalNew.size)
+
+        var previousTracks: List<TrackType> = rollingHistory.lastOrNull()?.let { prev ->
+            if (prev.segmentPercentages.isNotEmpty()) {
+                prev.segmentPercentages.entries.sortedByDescending { it.value }.map { it.key }
+            } else {
+                listOf(prev.trackType)
+            }
+        } ?: emptyList()
 
         for (round in chronologicalNew) {
             val accuracyMap = com.chamet.autologger.ai.council.CouncilConsensusEngine
@@ -337,6 +352,46 @@ object RaceLogImporter {
                 aiScoringEngine = aiEngine
             )
 
+            // Back-train HiddenTrackPredictor + SelfTrainer chronologically
+            val revealedMix = round.segmentPercentages.ifEmpty { mapOf(round.trackType to 100.0) }
+            val visibleHint: Map<TrackType, Double> = if (revealedMix.size > 1) {
+                val anchor = revealedMix.entries.minByOrNull { it.value }!!
+                mapOf(anchor.key to anchor.value)
+            } else {
+                mapOf(round.trackType to 100.0)
+            }
+            val unknownPct = (100.0 - visibleHint.values.sum()).coerceAtLeast(0.0)
+            val currentTable = com.chamet.autologger.ai.HiddenTrackTransitionTable.fromJson(
+                brain.step3Calibration.transitionStateJson
+            )
+            val hiddenPred = com.chamet.autologger.ai.HiddenTrackPredictor.predict(
+                visibleSegments = visibleHint,
+                unknownPercent = unknownPct,
+                previousRoundTracks = previousTracks,
+                history = rollingHistory,
+                persistedTable = currentTable
+            )
+            val calibratedPred = selfTrainer.evaluateLiveRace(
+                candidates = round.lineup,
+                scenarios = hiddenPred.scenarios,
+                visibleTrackHint = round.trackType,
+                visibleSegments = visibleHint,
+                oddsByVehicle = round.oddsMap,
+                history = rollingHistory,
+                speedMatrix = speedMatrix,
+                calibration = brain.step3Calibration,
+                hiddenPrediction = hiddenPred
+            )
+            val trainerOutcome = selfTrainer.trainOnCompletedRound(
+                calibration = brain.step3Calibration,
+                actualWinner = round.winner,
+                actualSegments = revealedMix,
+                visibleHintSegments = if (revealedMix.size > 1) visibleHint else emptyMap(),
+                previousRoundTracks = previousTracks,
+                prediction = calibratedPred
+            )
+            brain = brain.copy(step3Calibration = trainerOutcome.updatedCalibration)
+
             val enrichedRound = round.copy(
                 predictedWinner = round.predictedWinner ?: topPick,
                 predictedWinPercent = round.predictedWinPercent ?: topProb,
@@ -355,10 +410,16 @@ object RaceLogImporter {
                         snapshot = snapshot,
                         actualWinner = round.winner
                     )
-                }
+                },
+                segmentPercentages = revealedMix,
+                predictedHiddenTracks = round.predictedHiddenTracks.ifEmpty { calibratedPred.predictedHiddenTracks },
+                hiddenTrackHit = round.hiddenTrackHit ?: trainerOutcome.hiddenTrackHit,
+                speedSignal = round.speedSignal.ifBlank { trainerOutcome.speedSignal.name },
+                effectiveSpeedDetails = round.effectiveSpeedDetails.ifBlank { trainerOutcome.effectiveSpeedDetails }
             )
             trainedRounds.add(enrichedRound)
             rollingHistory.add(enrichedRound)
+            previousTracks = revealedMix.entries.sortedByDescending { it.value }.map { it.key }
         }
 
         return PreparedImportResult(
@@ -373,7 +434,7 @@ object RaceLogImporter {
     }
 
     /**
-     * Groups multi-line app export blocks (`Round #N ... \n Lineup: ... \n Final Consensus: ...`)
+     * Groups multi-line app export blocks (`Round #N ... \n Lineup: ... \n Track Mix: ...`)
      * into single logical strings while ignoring header/divider banners.
      */
     internal fun collapseLogicalRecords(lines: List<String>): List<String> {
@@ -402,6 +463,9 @@ object RaceLogImporter {
             val isContinuation = currentMultiLine != null && (
                 lower.startsWith("lineup:") ||
                     lower.startsWith("actual winner:") ||
+                    lower.startsWith("track mix:") ||
+                    lower.startsWith("odds:") ||
+                    lower.startsWith("speed engine") ||
                     lower.startsWith("ai pick:") ||
                     lower.startsWith("final consensus:") ||
                     lower.startsWith("verdict:") ||
@@ -417,7 +481,8 @@ object RaceLogImporter {
                     !lower.startsWith("final consensus:") &&
                     !lower.startsWith("verdict:") &&
                     !lower.startsWith("ai picks:") &&
-                    !lower.startsWith("probabilities:")
+                    !lower.startsWith("probabilities:") &&
+                    !lower.startsWith("speed engine")
                 ) {
                     currentMultiLine?.append(" | ")?.append(line)
                 }
@@ -441,12 +506,14 @@ object RaceLogImporter {
             lower.startsWith("6-ai accuracy:") ||
             lower.startsWith("6-ai model accuracy:") ||
             lower.startsWith("stacking judge:") ||
+            lower.startsWith("speed calibration:") ||
             lower.startsWith("chamet auto logger") ||
             lower.startsWith("ai pick:") ||
             lower.startsWith("final consensus:") ||
             lower.startsWith("verdict:") ||
             lower.startsWith("ai picks:") ||
-            lower.startsWith("probabilities:")
+            lower.startsWith("probabilities:") ||
+            lower.startsWith("speed engine")
         ) {
             return true
         }
@@ -477,7 +544,7 @@ object RaceLogImporter {
             BackupJsonCodec.formatTimestamp(timestampMillis).substringBeforeLast(":") + UNTIMESTAMPTED_SUFFIX
             )
 
-        // 2. Strip Status field like "Status: HIT" / "Status: MISS" (preserved if needed, won't pollute winner)
+        // 2. Strip Status field like "Status: HIT" / "Status: MISS"
         var statusValue = "N/A"
         val statusMatch = Regex("""\bSTATUS\s*[:=]\s*(HIT|MISS|N/A)\b""", RegexOption.IGNORE_CASE)
             .find(remaining)
@@ -486,10 +553,39 @@ object RaceLogImporter {
             remaining = remaining.removeRange(statusMatch.range).trim()
         }
 
+        // 2b. Extract optional Track Mix (%) field if present (e.g. "Track Mix: EXP 20%, DIRT 80% (Hidden Match: HIT)")
+        var parsedSegments = emptyMap<TrackType, Double>()
+        var parsedHiddenHit: Boolean? = null
+        val trackMixRegex = Regex(
+            """\bTRACK\s+MIX\s*[:=]\s*([^|\n]+)""",
+            RegexOption.IGNORE_CASE
+        )
+        trackMixRegex.find(remaining)?.let { m ->
+            val payload = m.groupValues[1]
+            parsedSegments = parseSegmentPercentagesText(payload)
+            if (payload.contains("HIT", ignoreCase = true)) {
+                parsedHiddenHit = true
+            } else if (payload.contains("MISS", ignoreCase = true)) {
+                parsedHiddenHit = false
+            }
+            remaining = remaining.removeRange(m.range).trim()
+        }
+
+        // 2c. Extract optional Odds field if present (e.g. "Odds: STOCK 1.85x | CAR 2.40x")
+        var parsedOdds = emptyMap<VehicleType, Double>()
+        val oddsLineRegex = Regex(
+            """\bODDS\s*[:=]\s*([^\n]+?)(?=\s*(?:\|\s*(?:WINNER|ACTUAL\s+WINNER|LINEUP|STATUS)\b|$))""",
+            RegexOption.IGNORE_CASE
+        )
+        oddsLineRegex.find(remaining)?.let { m ->
+            parsedOdds = parseOddsSummaryText(m.groupValues[1])
+            remaining = remaining.removeRange(m.range).trim()
+        }
+
         // 3. Extract explicit "Winner: ..." or "Actual Winner: ..." if present
         var explicitWinner: VehicleType? = null
         val winnerLabelRegex = Regex(
-            """\b(?:ACTUAL\s+)?WINNER\s*[:=]\s*([^|;\n]+?)(?=\s*(?:\||$|\bSTATUS\b|\bAI\s+PICK\b))""",
+            """\b(?:ACTUAL\s+)?WINNER\s*[:=]\s*([^|;\n]+?)(?=\s*(?:\||$|\bSTATUS\b|\bAI\s+PICK\b|\bTRACK\s+MIX\b|\bODDS\b))""",
             RegexOption.IGNORE_CASE
         )
         val winnerMatch = winnerLabelRegex.find(remaining)
@@ -563,7 +659,10 @@ object RaceLogImporter {
             vehicle2 = lineupVehicles[1],
             vehicle3 = lineupVehicles[2],
             winner = finalWinner,
-            hitMissStatus = statusValue
+            hitMissStatus = statusValue,
+            segmentPercentages = parsedSegments,
+            hiddenTrackHit = parsedHiddenHit,
+            oddsMap = parsedOdds
         )
 
         return ParsedImportCandidate(
@@ -571,6 +670,34 @@ object RaceLogImporter {
             hasExplicitTimestamp = hasExplicitTimestamp,
             timestampHasSeconds = parsedTs?.hasSeconds ?: false
         )
+    }
+
+    private fun parseSegmentPercentagesText(payload: String): Map<TrackType, Double> {
+        val out = linkedMapOf<TrackType, Double>()
+        val regex = Regex(
+            """\b(HIGHWAY|HIWAY|HIGH|EXPRESSWAY|EXPRESS|EXP|DESSERT|DESERT|DESS|BUMPY|DIRT|POTHOLES|POTHOLE|POT)\s+(\d+(?:\.\d+)?)\s*%""",
+            RegexOption.IGNORE_CASE
+        )
+        regex.findAll(payload).forEach { m ->
+            val track = resolveTrackToken(m.groupValues[1]) ?: return@forEach
+            val pct = m.groupValues[2].toDoubleOrNull() ?: return@forEach
+            if (pct > 0.0) out[track] = pct
+        }
+        return out
+    }
+
+    private fun parseOddsSummaryText(payload: String): Map<VehicleType, Double> {
+        val out = linkedMapOf<VehicleType, Double>()
+        val regex = Regex(
+            """\b(MONSTER(?:\s+TRUCK)?|SUPER(?:\s+CAR)?|SPORTS?(?:\s+CAR)?|STOCK(?:\s+CAR)?|MOTOR(?:CYCLE|BIKE)?|ATV|ORV|SUV|CAR)\s+(\d+(?:\.\d+)?)[xX]?""",
+            RegexOption.IGNORE_CASE
+        )
+        regex.findAll(payload).forEach { m ->
+            val car = extractSingleWinnerVehicle(m.groupValues[1]) ?: return@forEach
+            val odd = m.groupValues[2].toDoubleOrNull() ?: return@forEach
+            if (odd in 1.05..25.0) out[car] = odd
+        }
+        return out
     }
 
     private fun extractLineupAndWinnerFromUnlabeledSegments(

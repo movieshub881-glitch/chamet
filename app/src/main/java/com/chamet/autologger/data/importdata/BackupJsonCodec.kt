@@ -63,10 +63,11 @@ object BackupJsonCodec {
             appendJsonField("correctCount", brainState.correctCount, indent = 4, comma = true)
             appendJsonField("currentStreak", brainState.currentStreak, indent = 4, comma = true)
             val hasModelStats = brainState.modelStats.isNotEmpty()
-            appendJsonField("bestStreak", brainState.bestStreak, indent = 4, comma = hasModelStats)
+            appendJsonField("bestStreak", brainState.bestStreak, indent = 4, comma = true)
             if (hasModelStats) {
-                appendModelStatsObject(brainState.modelStats)
+                appendModelStatsObject(brainState.modelStats, trailingComma = true)
             }
+            appendStep3CalibrationObject(brainState.step3Calibration)
             append("  },\n")
 
             append("  \"rounds\": [")
@@ -91,6 +92,18 @@ object BackupJsonCodec {
                     appendJsonField("hitMissStatus", r.hitMissStatus, indent = 6, comma = true)
                     appendJsonField("councilAgreement", r.councilAgreement, indent = 6, comma = true)
                     appendJsonField("councilSummary", r.councilSummary, indent = 6, comma = true)
+                    append("      \"segmentPercentages\": ")
+                    append(MiniJson.stringify(r.segmentPercentages.mapKeys { it.key.name }))
+                    append(",\n")
+                    append("      \"predictedHiddenTracks\": ")
+                    append(MiniJson.stringify(r.predictedHiddenTracks))
+                    append(",\n")
+                    appendJsonField("hiddenTrackHit", r.hiddenTrackHit, indent = 6, comma = true)
+                    appendJsonField("speedSignal", r.speedSignal, indent = 6, comma = true)
+                    appendJsonField("effectiveSpeedDetails", r.effectiveSpeedDetails, indent = 6, comma = true)
+                    append("      \"oddsMap\": ")
+                    append(MiniJson.stringify(r.oddsMap.mapKeys { it.key.name }))
+                    append(",\n")
                     append("      \"memberOutcomes\": ")
                     appendMemberOutcomesArray(r.memberOutcomes)
                     append("\n")
@@ -102,7 +115,35 @@ object BackupJsonCodec {
         }
     }
 
-    private fun StringBuilder.appendModelStatsObject(stats: Map<String, LocalModelAccuracyState>) {
+    private fun StringBuilder.appendStep3CalibrationObject(
+        cal: com.chamet.autologger.domain.model.Step3CalibrationState
+    ) {
+        append("    \"step3Calibration\": ")
+        append(
+            MiniJson.stringify(
+                linkedMapOf<String, Any?>(
+                    "speedWeight" to cal.speedWeight,
+                    "oddsWeight" to cal.oddsWeight,
+                    "momentumWeight" to cal.momentumWeight,
+                    "evaluatedRounds" to cal.evaluatedRounds,
+                    "highConfidenceEvaluated" to cal.highConfidenceEvaluated,
+                    "highConfidenceHits" to cal.highConfidenceHits,
+                    "upsetAlertCount" to cal.upsetAlertCount,
+                    "upsetHits" to cal.upsetHits,
+                    "skipCount" to cal.skipCount,
+                    "hiddenTrackEvaluated" to cal.hiddenTrackEvaluated,
+                    "hiddenTrackHits" to cal.hiddenTrackHits,
+                    "transitionStateJson" to cal.transitionStateJson
+                )
+            )
+        )
+        append("\n")
+    }
+
+    private fun StringBuilder.appendModelStatsObject(
+        stats: Map<String, LocalModelAccuracyState>,
+        trailingComma: Boolean = false
+    ) {
         append("    \"modelStats\": {\n")
         val entries = stats.entries.toList()
         entries.forEachIndexed { idx, (key, stat) ->
@@ -123,7 +164,7 @@ object BackupJsonCodec {
             )
             append("$comma\n")
         }
-        append("    }\n")
+        append(if (trailingComma) "    },\n" else "    }\n")
     }
 
     fun parseBackup(rawJson: String): BackupParseResult {
@@ -219,6 +260,28 @@ object BackupJsonCodec {
                 )
             }
         }
+        val rawStep3 = map["step3Calibration"] as? Map<*, *>
+        val parsedStep3 = if (rawStep3 != null) {
+            fun d(key: String, def: Double): Double = rawStep3[key].asDoubleOrNull() ?: def
+            fun i(key: String, def: Int): Int = rawStep3[key].asIntOrNull() ?: def
+            com.chamet.autologger.domain.model.Step3CalibrationState(
+                speedWeight = d("speedWeight", 55.0).coerceAtLeast(5.0),
+                oddsWeight = d("oddsWeight", 30.0).coerceAtLeast(5.0),
+                momentumWeight = d("momentumWeight", 15.0).coerceAtLeast(5.0),
+                evaluatedRounds = i("evaluatedRounds", 0).coerceAtLeast(0),
+                highConfidenceEvaluated = i("highConfidenceEvaluated", 0).coerceAtLeast(0),
+                highConfidenceHits = i("highConfidenceHits", 0).coerceAtLeast(0),
+                upsetAlertCount = i("upsetAlertCount", 0).coerceAtLeast(0),
+                upsetHits = i("upsetHits", 0).coerceAtLeast(0),
+                skipCount = i("skipCount", 0).coerceAtLeast(0),
+                hiddenTrackEvaluated = i("hiddenTrackEvaluated", 0).coerceAtLeast(0),
+                hiddenTrackHits = i("hiddenTrackHits", 0).coerceAtLeast(0),
+                transitionStateJson = rawStep3["transitionStateJson"]?.toString().orEmpty()
+            )
+        } else {
+            com.chamet.autologger.domain.model.Step3CalibrationState()
+        }
+
         return AiBrainState(
             exactWeight = map["exactWeight"].asDoubleOrNull() ?: 40.0,
             slotWeight = map["slotWeight"].asDoubleOrNull() ?: 24.0,
@@ -230,7 +293,8 @@ object BackupJsonCodec {
             correctCount = (map["correctCount"].asIntOrNull() ?: 0).coerceAtLeast(0),
             currentStreak = (map["currentStreak"].asIntOrNull() ?: 0).coerceAtLeast(0),
             bestStreak = (map["bestStreak"].asIntOrNull() ?: 0).coerceAtLeast(0),
-            modelStats = parsedModelStats
+            modelStats = parsedModelStats,
+            step3Calibration = parsedStep3
         )
     }
 
@@ -296,6 +360,29 @@ object BackupJsonCodec {
         val councilSummary = map["councilSummary"]?.toString().orEmpty()
         val memberOutcomes = parseMemberOutcomes(map["memberOutcomes"])
 
+        val segmentPercentages = linkedMapOf<TrackType, Double>()
+        (map["segmentPercentages"] as? Map<*, *>)?.forEach { (k, v) ->
+            val track = k?.toString()?.let { resolveTrackType(it) } ?: return@forEach
+            val pct = v.asDoubleOrNull() ?: return@forEach
+            if (pct > 0.0) segmentPercentages[track] = pct
+        }
+        val predictedHiddenTracks = (map["predictedHiddenTracks"] as? List<*>)
+            ?.mapNotNull { it?.toString()?.takeIf { s -> s.isNotBlank() } }
+            ?: emptyList()
+        val hiddenTrackHit: Boolean? = when (val h = map["hiddenTrackHit"]) {
+            is Boolean -> h
+            is String -> h.toBooleanStrictOrNull()
+            else -> null
+        }
+        val speedSignal = map["speedSignal"]?.toString().orEmpty()
+        val effectiveSpeedDetails = map["effectiveSpeedDetails"]?.toString().orEmpty()
+        val oddsMap = linkedMapOf<VehicleType, Double>()
+        (map["oddsMap"] as? Map<*, *>)?.forEach { (k, v) ->
+            val car = k?.toString()?.let { resolveVehicleType(it) } ?: return@forEach
+            val odd = v.asDoubleOrNull() ?: return@forEach
+            if (odd > 0.0) oddsMap[car] = odd
+        }
+
         return RaceRound(
             id = 0L,
             timestampMillis = parsedTs,
@@ -312,7 +399,13 @@ object BackupJsonCodec {
             hitMissStatus = hitMissStatus,
             councilAgreement = councilAgreement,
             councilSummary = councilSummary,
-            memberOutcomes = memberOutcomes
+            memberOutcomes = memberOutcomes,
+            segmentPercentages = segmentPercentages,
+            predictedHiddenTracks = predictedHiddenTracks,
+            hiddenTrackHit = hiddenTrackHit,
+            speedSignal = speedSignal,
+            effectiveSpeedDetails = effectiveSpeedDetails,
+            oddsMap = oddsMap
         )
     }
 

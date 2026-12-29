@@ -37,6 +37,8 @@ class HistoryAdapter(
             binding.txtItemWinner.text = "WIN: ${round.winner.name} (${round.hitMissStatus})"
             binding.txtItemCopyableLine.text = round.toCopyableText(rowNumber = roundNumber)
 
+            val sigTag = if (round.speedSignal.isNotBlank()) " • ${round.speedSignal}" else ""
+            val mixTag = round.segmentPercentagesFormatted().takeIf { it.isNotBlank() }?.let { " | $it" }.orEmpty()
             val aiText = if (round.predictedWinner != null && round.predictedWinPercent != null) {
                 val agreePart = if (round.councilAgreement.isNotBlank()) {
                     " [${round.councilAgreement}]"
@@ -45,14 +47,16 @@ class HistoryAdapter(
                 }
                 String.format(
                     Locale.US,
-                    "Final: %s (%.1f%%)%s • %s",
+                    "Final: %s (%.1f%%)%s • %s%s%s",
                     round.predictedWinner.name,
                     round.predictedWinPercent,
                     agreePart,
-                    round.hitMissStatus
+                    round.hitMissStatus,
+                    sigTag,
+                    mixTag
                 )
             } else {
-                "Logged via OCR"
+                "Logged via OCR$sigTag$mixTag"
             }
             binding.txtItemAiInfo.text = aiText
 

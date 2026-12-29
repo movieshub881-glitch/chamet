@@ -104,8 +104,21 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 OverlayStateBus.state.collect { state ->
+                    val calPred = state.calibratedPrediction
                     val council = state.councilSnapshot
-                    if (council != null) {
+                    if (calPred != null) {
+                        val pickTag = calPred.recommendedPick?.name ?: "SKIP"
+                        binding.txtMainActiveProviderPill.text =
+                            "Speed Engine • $pickTag • ${calPred.shortStatusPill}"
+                        val colorRes = when (calPred.signal) {
+                            com.chamet.autologger.ai.SpeedSignal.HIGH_CONFIDENCE -> R.color.accent_emerald
+                            com.chamet.autologger.ai.SpeedSignal.UPSET_ALERT -> R.color.accent_amber
+                            com.chamet.autologger.ai.SpeedSignal.SKIP -> R.color.accent_rose
+                        }
+                        binding.txtMainActiveProviderPill.setTextColor(
+                            ContextCompat.getColor(this@MainActivity, colorRes)
+                        )
+                    } else if (council != null) {
                         binding.txtMainActiveProviderPill.text =
                             "11-AI Judge • ${council.consensus.consensusBadge} (${council.totalElapsedMs}ms)"
                         val colorRes = when (council.consensus.confidenceTier) {
@@ -118,7 +131,7 @@ class MainActivity : AppCompatActivity() {
                         )
                     } else if (state.isServiceRunning) {
                         binding.txtMainActiveProviderPill.text =
-                            "11-AI Council Active • Stacking Judge Offline"
+                            "11-AI Council & Speed Engine Active"
                         binding.txtMainActiveProviderPill.setTextColor(
                             ContextCompat.getColor(this@MainActivity, R.color.accent_emerald)
                         )

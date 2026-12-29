@@ -39,6 +39,45 @@ data class LocalModelAccuracyState(
         get() = if (evaluatedCount == 0) 0.0 else (correctCount * 100.0) / evaluatedCount
 }
 
+data class Step3CalibrationState(
+    val speedWeight: Double = 55.0,
+    val oddsWeight: Double = 30.0,
+    val momentumWeight: Double = 15.0,
+    val evaluatedRounds: Int = 0,
+    val highConfidenceEvaluated: Int = 0,
+    val highConfidenceHits: Int = 0,
+    val upsetAlertCount: Int = 0,
+    val upsetHits: Int = 0,
+    val skipCount: Int = 0,
+    val hiddenTrackEvaluated: Int = 0,
+    val hiddenTrackHits: Int = 0,
+    val transitionStateJson: String = ""
+) {
+    private val weightTotal: Double
+        get() = (speedWeight + oddsWeight + momentumWeight).takeIf { it > 0.0 } ?: 100.0
+
+    val normalizedSpeedWeight: Double
+        get() = (speedWeight / weightTotal) * 100.0
+
+    val normalizedOddsWeight: Double
+        get() = (oddsWeight / weightTotal) * 100.0
+
+    val normalizedMomentumWeight: Double
+        get() = (momentumWeight / weightTotal) * 100.0
+
+    val highConfidenceHitRatePercent: Double
+        get() = if (highConfidenceEvaluated == 0) 0.0 else (highConfidenceHits * 100.0) / highConfidenceEvaluated
+
+    val skipRatePercent: Double
+        get() = if (evaluatedRounds == 0) 0.0 else (skipCount * 100.0) / evaluatedRounds
+
+    val hiddenTrackAccuracyPercent: Double
+        get() = if (hiddenTrackEvaluated == 0) 0.0 else (hiddenTrackHits * 100.0) / hiddenTrackEvaluated
+
+    val upsetRatePercent: Double
+        get() = if (evaluatedRounds == 0) 0.0 else (upsetAlertCount * 100.0) / evaluatedRounds
+}
+
 data class AiBrainState(
     val exactWeight: Double = 40.0,
     val slotWeight: Double = 24.0,
@@ -50,7 +89,8 @@ data class AiBrainState(
     val correctCount: Int = 0,
     val currentStreak: Int = 0,
     val bestStreak: Int = 0,
-    val modelStats: Map<String, LocalModelAccuracyState> = emptyMap()
+    val modelStats: Map<String, LocalModelAccuracyState> = emptyMap(),
+    val step3Calibration: Step3CalibrationState = Step3CalibrationState()
 ) {
     val accuracyPercent: Double
         get() = if (evaluatedCount == 0) 0.0 else (correctCount * 100.0) / evaluatedCount
@@ -88,7 +128,13 @@ data class RaceRound(
     val hitMissStatus: String = "N/A",
     val councilAgreement: String = "",
     val councilSummary: String = "",
-    val memberOutcomes: List<CouncilMemberRoundOutcome> = emptyList()
+    val memberOutcomes: List<CouncilMemberRoundOutcome> = emptyList(),
+    val segmentPercentages: Map<TrackType, Double> = emptyMap(),
+    val predictedHiddenTracks: List<String> = emptyList(),
+    val hiddenTrackHit: Boolean? = null,
+    val speedSignal: String = "",
+    val effectiveSpeedDetails: String = "",
+    val oddsMap: Map<VehicleType, Double> = emptyMap()
 ) {
     val lineup: List<VehicleType>
         get() = listOf(vehicle1, vehicle2, vehicle3)
@@ -96,11 +142,43 @@ data class RaceRound(
     val trackAndSlot: String
         get() = "${trackType.name}-$trackSlot"
 
+    fun segmentPercentagesFormatted(): String {
+        if (segmentPercentages.isEmpty()) return ""
+        return segmentPercentages.entries
+            .filter { it.value > 0.0 }
+            .sortedByDescending { it.value }
+            .joinToString(", ") { (track, pct) ->
+                String.format(Locale.US, "%s %.0f%%", track.name, pct)
+            }
+    }
+
     fun toCopyableText(rowNumber: Int? = null): String {
         val roundLabel = if (rowNumber != null) "Round #$rowNumber" else "Round #$id"
         return buildString {
             append("$roundLabel | $formattedTimestamp | Track: ${trackType.name} Slot $trackSlot | Status: $hitMissStatus\n")
             append("  Lineup: 1.${vehicle1.name}, 2.${vehicle2.name}, 3.${vehicle3.name} | Actual Winner: ${winner.name}\n")
+            val segmentText = segmentPercentagesFormatted()
+            if (segmentText.isNotBlank()) {
+                val hiddenTag = when (hiddenTrackHit) {
+                    true -> " (Hidden Match: HIT)"
+                    false -> " (Hidden Match: MISS)"
+                    null -> ""
+                }
+                append("  Track Mix: $segmentText$hiddenTag\n")
+            }
+            if (speedSignal.isNotBlank() || effectiveSpeedDetails.isNotBlank()) {
+                val sig = speedSignal.ifBlank { "INFO" }
+                val det = effectiveSpeedDetails.ifBlank { "--" }
+                append("  Speed Engine [$sig]: $det\n")
+            }
+            if (oddsMap.isNotEmpty()) {
+                val oddsStr = lineup.mapNotNull { car ->
+                    oddsMap[car]?.let { o -> String.format(Locale.US, "%s %.2fx", car.name, o) }
+                }.joinToString(" | ")
+                if (oddsStr.isNotBlank()) {
+                    append("  Odds: $oddsStr\n")
+                }
+            }
             if (predictedWinner != null && predictedWinPercent != null) {
                 val agreeTag = if (councilAgreement.isNotBlank()) " [$councilAgreement]" else ""
                 append(

@@ -33,7 +33,13 @@ data class RaceRoundEntity(
     val hitMissStatus: String = "N/A",
     val councilAgreement: String = "",
     val councilSummary: String = "",
-    val memberOutcomes: List<CouncilMemberRoundOutcome> = emptyList()
+    val memberOutcomes: List<CouncilMemberRoundOutcome> = emptyList(),
+    val segmentPercentagesJson: String = "",
+    val predictedHiddenTracksJson: String = "",
+    val hiddenTrackHit: Boolean? = null,
+    val speedSignal: String = "",
+    val effectiveSpeedDetails: String = "",
+    val oddsJson: String = ""
 ) {
     fun toDomain(): RaceRound = RaceRound(
         id = id,
@@ -51,7 +57,13 @@ data class RaceRoundEntity(
         hitMissStatus = hitMissStatus,
         councilAgreement = councilAgreement,
         councilSummary = councilSummary,
-        memberOutcomes = memberOutcomes
+        memberOutcomes = memberOutcomes,
+        segmentPercentages = parseTrackPercentMap(segmentPercentagesJson),
+        predictedHiddenTracks = parseStringList(predictedHiddenTracksJson),
+        hiddenTrackHit = hiddenTrackHit,
+        speedSignal = speedSignal,
+        effectiveSpeedDetails = effectiveSpeedDetails,
+        oddsMap = parseVehicleDoubleMap(oddsJson)
     )
 
     companion object {
@@ -71,8 +83,73 @@ data class RaceRoundEntity(
             hitMissStatus = round.hitMissStatus,
             councilAgreement = round.councilAgreement,
             councilSummary = round.councilSummary,
-            memberOutcomes = round.memberOutcomes
+            memberOutcomes = round.memberOutcomes,
+            segmentPercentagesJson = encodeTrackPercentMap(round.segmentPercentages),
+            predictedHiddenTracksJson = encodeStringList(round.predictedHiddenTracks),
+            hiddenTrackHit = round.hiddenTrackHit,
+            speedSignal = round.speedSignal,
+            effectiveSpeedDetails = round.effectiveSpeedDetails,
+            oddsJson = encodeVehicleDoubleMap(round.oddsMap)
         )
+
+        internal fun encodeTrackPercentMap(map: Map<TrackType, Double>): String {
+            if (map.isEmpty()) return ""
+            val encoded = linkedMapOf<String, Any?>()
+            for ((k, v) in map) {
+                encoded[k.name] = v
+            }
+            return MiniJson.stringify(encoded)
+        }
+
+        internal fun parseTrackPercentMap(raw: String?): Map<TrackType, Double> {
+            if (raw.isNullOrBlank()) return emptyMap()
+            val obj = MiniJson.parseObjectOrNull(raw) ?: return emptyMap()
+            val out = linkedMapOf<TrackType, Double>()
+            for ((k, v) in obj) {
+                val track = TrackType.entries.firstOrNull { it.name.equals(k, ignoreCase = true) }
+                    ?: continue
+                val pct = (v as? Number)?.toDouble() ?: v?.toString()?.toDoubleOrNull() ?: continue
+                if (pct > 0.0) out[track] = pct
+            }
+            return out
+        }
+
+        internal fun encodeVehicleDoubleMap(map: Map<VehicleType, Double>): String {
+            if (map.isEmpty()) return ""
+            val encoded = linkedMapOf<String, Any?>()
+            for ((k, v) in map) {
+                encoded[k.name] = v
+            }
+            return MiniJson.stringify(encoded)
+        }
+
+        internal fun parseVehicleDoubleMap(raw: String?): Map<VehicleType, Double> {
+            if (raw.isNullOrBlank()) return emptyMap()
+            val obj = MiniJson.parseObjectOrNull(raw) ?: return emptyMap()
+            val out = linkedMapOf<VehicleType, Double>()
+            for ((k, v) in obj) {
+                val vehicle = VehicleType.entries.firstOrNull { it.name.equals(k, ignoreCase = true) }
+                    ?: continue
+                val num = (v as? Number)?.toDouble() ?: v?.toString()?.toDoubleOrNull() ?: continue
+                if (num > 0.0) out[vehicle] = num
+            }
+            return out
+        }
+
+        internal fun encodeStringList(items: List<String>): String {
+            if (items.isEmpty()) return ""
+            return MiniJson.stringify(items)
+        }
+
+        internal fun parseStringList(raw: String?): List<String> {
+            if (raw.isNullOrBlank()) return emptyList()
+            return try {
+                val parsed = MiniJson.parse(raw) as? List<*> ?: return emptyList()
+                parsed.mapNotNull { it?.toString()?.takeIf { s -> s.isNotBlank() } }
+            } catch (_: Throwable) {
+                emptyList()
+            }
+        }
     }
 }
 

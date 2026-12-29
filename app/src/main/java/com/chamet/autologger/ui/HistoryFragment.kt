@@ -238,12 +238,16 @@ class HistoryFragment : Fragment() {
                 val brain = withContext(Dispatchers.IO) {
                     app.repository.getAiBrainStateOnce()
                 }
+                val speedMatrix = withContext(Dispatchers.IO) {
+                    app.repository.getSpeedMatrixOnce()
+                }
                 RaceLogImporter.prepareAndTrainImport(
                     rawText = rawText,
                     existingRounds = existing,
                     currentBrain = brain,
                     trainAi = trainAi,
-                    aiEngine = app.aiScoringEngine
+                    aiEngine = app.aiScoringEngine,
+                    speedMatrix = speedMatrix
                 )
             }
 
@@ -352,8 +356,25 @@ class HistoryFragment : Fragment() {
 
             val payload = (parseResult as BackupParseResult.Success).payload
             if (replaceAll) {
+                val restoredBrain = withContext(Dispatchers.Default) {
+                    val baseBrain = payload.brainState ?: AiBrainState()
+                    if (payload.rounds.isNotEmpty() && baseBrain.step3Calibration.evaluatedRounds == 0) {
+                        val matrix = withContext(Dispatchers.IO) {
+                            app.repository.getSpeedMatrixOnce()
+                        }
+                        val backTrainedStep3 = com.chamet.autologger.ai.SelfTrainer()
+                            .backTrainFromHistory(
+                                rounds = payload.rounds,
+                                startingCalibration = baseBrain.step3Calibration,
+                                speedMatrix = matrix
+                            )
+                        baseBrain.copy(step3Calibration = backTrainedStep3)
+                    } else {
+                        baseBrain
+                    }
+                }
                 withContext(Dispatchers.IO) {
-                    app.repository.replaceWithBackup(payload.rounds, payload.brainState)
+                    app.repository.replaceWithBackup(payload.rounds, restoredBrain)
                 }
                 app.sessionTracker.reset()
                 Snackbar.make(
@@ -369,6 +390,9 @@ class HistoryFragment : Fragment() {
                     val currentBrain = withContext(Dispatchers.IO) {
                         app.repository.getAiBrainStateOnce()
                     }
+                    val speedMatrix = withContext(Dispatchers.IO) {
+                        app.repository.getSpeedMatrixOnce()
+                    }
                     // If current brain is untouched defaults and backup includes learned weights, inherit backup weights
                     val useBackupBrainDirectly = currentBrain.evaluatedCount == 0 &&
                         existing.isEmpty() &&
@@ -378,7 +402,8 @@ class HistoryFragment : Fragment() {
                         existingRounds = existing,
                         currentBrain = currentBrain,
                         trainAi = !useBackupBrainDirectly,
-                        aiEngine = app.aiScoringEngine
+                        aiEngine = app.aiScoringEngine,
+                        speedMatrix = speedMatrix
                     )
                     if (useBackupBrainDirectly && payload.brainState != null) {
                         result.copy(updatedBrain = payload.brainState)
@@ -529,6 +554,18 @@ class HistoryFragment : Fragment() {
                     )
                 )
                 append("Learned Weights: ${brain.toWeightsSummary()}\n")
+                append(
+                    String.format(
+                        Locale.US,
+                        "Speed Calibration: Speed %.1f%% | Odds %.1f%% | Momentum %.1f%% | High-Conf Hit %.1f%% | Skip %.1f%% | Hidden Acc %.1f%%\n",
+                        brain.step3Calibration.normalizedSpeedWeight,
+                        brain.step3Calibration.normalizedOddsWeight,
+                        brain.step3Calibration.normalizedMomentumWeight,
+                        brain.step3Calibration.highConfidenceHitRatePercent,
+                        brain.step3Calibration.skipRatePercent,
+                        brain.step3Calibration.hiddenTrackAccuracyPercent
+                    )
+                )
                 if (evaluatedModels.isNotEmpty()) {
                     val aiLine = evaluatedModels.joinToString(" | ") { stat ->
                         String.format(

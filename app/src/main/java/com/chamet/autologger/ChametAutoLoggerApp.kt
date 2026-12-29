@@ -15,7 +15,7 @@ class ChametAutoLoggerApp : Application() {
 
     val database: AppDatabase by lazy { AppDatabase.getInstance(this) }
     val repository: RaceRepository by lazy {
-        RaceRepository(database.raceRoundDao(), database.aiBrainDao())
+        RaceRepository(database.raceRoundDao(), database.aiBrainDao(), database.speedMatrixDao())
     }
     val preferences: LoggerPreferences by lazy { LoggerPreferences(this) }
     val ocrParser: RaceOcrParser by lazy { RaceOcrParser() }

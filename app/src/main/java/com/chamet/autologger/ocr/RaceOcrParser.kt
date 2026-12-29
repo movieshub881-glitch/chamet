@@ -56,7 +56,10 @@ data class ParsedOcrFrame(
     val rawText: String,
     val debugSummary: String = "",
     val hasOutcomeBanner: Boolean = false,
-    val outcomeAnchorTopY: Int? = null
+    val outcomeAnchorTopY: Int? = null,
+    val oddsByVehicle: Map<VehicleType, Double> = emptyMap(),
+    val trackBarUnknownSpans: List<NormalizedXSpan> = emptyList(),
+    val ocrContainsUnknownQuestionMarks: Boolean = false
 ) {
     val isCompleteRaceResult: Boolean
         get() = trackType != null && trackSlot in 1..3 && vehicles.size == 3 && winner != null
@@ -211,6 +214,20 @@ class RaceOcrParser {
 
         val vehicleHits = selectTopVehicles(mergedVehicleHits, winnerLineIndices)
         val vehicles = vehicleHits.map { it.vehicle }
+        val oddsByVehicle = extractOddsByVehicle(
+            vehicleHits = vehicleHits,
+            orderedVehicles = vehicles,
+            elements = orderedElements,
+            indexedLines = indexedLines,
+            frameWidth = document.frameWidth,
+            frameHeight = document.frameHeight
+        )
+        val (unknownSpans, hasQuestionMarks) = extractTrackBarUnknownSpans(
+            elements = orderedElements,
+            indexedLines = indexedLines,
+            frameWidth = document.frameWidth,
+            frameHeight = document.frameHeight
+        )
 
         val debugSummary = buildString {
             append("Track=")
@@ -220,6 +237,10 @@ class RaceOcrParser {
             append(slotMatch ?: "--")
             append(" | Cars=")
             append(if (vehicles.isEmpty()) "--" else vehicles.joinToString(",") { it.name })
+            if (oddsByVehicle.isNotEmpty()) {
+                append(" | Odds=")
+                append(vehicles.mapNotNull { car -> oddsByVehicle[car]?.let { "${car.name}:${it}x" } }.joinToString(","))
+            }
             append(" | Win=")
             append(winner?.name ?: "--")
             if (winnerDiag.isNotBlank()) append(" [$winnerDiag]")
@@ -233,7 +254,10 @@ class RaceOcrParser {
             rawText = rawText,
             debugSummary = debugSummary,
             hasOutcomeBanner = winnerResult.hasOutcomeBanner,
-            outcomeAnchorTopY = winnerResult.outcomeAnchorTopY
+            outcomeAnchorTopY = winnerResult.outcomeAnchorTopY,
+            oddsByVehicle = oddsByVehicle,
+            trackBarUnknownSpans = unknownSpans,
+            ocrContainsUnknownQuestionMarks = hasQuestionMarks
         )
     }
 
@@ -867,6 +891,162 @@ class RaceOcrParser {
         return result
     }
 
+    private data class OddsTokenCandidate(
+        val value: Double,
+        val centerX: Int,
+        val centerY: Int,
+        val lineIndex: Int,
+        val isExplicitMultiplier: Boolean
+    )
+
+    private fun extractOddsByVehicle(
+        vehicleHits: List<VehicleHit>,
+        orderedVehicles: List<VehicleType>,
+        elements: List<SpatialElement>,
+        indexedLines: List<IndexedLine>,
+        frameWidth: Int,
+        frameHeight: Int
+    ): Map<VehicleType, Double> {
+        if (orderedVehicles.isEmpty() || indexedLines.isEmpty()) return emptyMap()
+
+        val excludedLineIndices = indexedLines.mapNotNull { info ->
+            val u = info.line.text.uppercase()
+            val excluded = WIN_RATE_NOISE_REGEX.containsMatchIn(u) ||
+                PLAYER_BET_SUMMARY_REGEX.containsMatchIn(u) ||
+                TIER1_WINNER_REGEX.containsMatchIn(u) ||
+                TIER2_OUTCOME_REGEX.containsMatchIn(u) ||
+                u.contains('%') ||
+                COUNTDOWN_NOISE_REGEX.containsMatchIn(u)
+            if (excluded) info.lineIndex else null
+        }.toSet()
+
+        val headerCutoffY = if (frameHeight >= 400) (frameHeight * 0.14f).toInt() else -1
+        val candidates = mutableListOf<OddsTokenCandidate>()
+
+        for (elem in elements) {
+            if (elem.lineIndex in excludedLineIndices) continue
+            if (headerCutoffY >= 0 && elem.top < headerCutoffY) continue
+            val token = elem.text.trim()
+            if (token.isEmpty() || token.contains('%') || token.contains(':')) continue
+
+            val explicitMatch = EXPLICIT_ODDS_REGEX.find(token)
+            val decimalMatch = if (explicitMatch == null) DECIMAL_ODDS_REGEX.find(token) else null
+            val rawNumStr = explicitMatch?.groupValues?.drop(1)?.firstOrNull { it.isNotEmpty() }
+                ?: decimalMatch?.groupValues?.getOrNull(1)
+                ?: continue
+            val parsed = rawNumStr.toDoubleOrNull() ?: continue
+            if (parsed < 1.05 || parsed > 25.0) continue
+
+            candidates.add(
+                OddsTokenCandidate(
+                    value = parsed,
+                    centerX = elem.centerX,
+                    centerY = elem.centerY,
+                    lineIndex = elem.lineIndex,
+                    isExplicitMultiplier = explicitMatch != null
+                )
+            )
+        }
+
+        if (candidates.isEmpty()) return emptyMap()
+
+        val out = linkedMapOf<VehicleType, Double>()
+        val usedCandIndices = mutableSetOf<Int>()
+
+        // Strategy 1: Spatial X/Y proximity when vehicle cards occupy distinct horizontal columns
+        val hasDistinctColumns = vehicleHits.size >= 2 &&
+            (vehicleHits.maxOf { it.element.centerX } - vehicleHits.minOf { it.element.centerX }) >= 40
+        if (hasDistinctColumns) {
+            val maxHorizDist = maxOf(130, frameWidth / 3)
+            val minTopOffset = (frameHeight * 0.12f).toInt().coerceAtLeast(80)
+            val maxBottomOffset = (frameHeight * 0.42f).toInt().coerceAtLeast(220)
+
+            for (hit in vehicleHits) {
+                var bestIdx = -1
+                var bestScore = Double.MAX_VALUE
+                candidates.forEachIndexed { idx, cand ->
+                    if (idx in usedCandIndices) return@forEachIndexed
+                    val dx = abs(cand.centerX - hit.element.centerX)
+                    val dy = cand.centerY - hit.element.centerY
+                    if (dx <= maxHorizDist && dy >= -minTopOffset && dy <= maxBottomOffset) {
+                        val explicitBonus = if (cand.isExplicitMultiplier) 0.0 else 45.0
+                        val score = dx.toDouble() + abs(dy) * 0.25 + explicitBonus
+                        if (score < bestScore) {
+                            bestScore = score
+                            bestIdx = idx
+                        }
+                    }
+                }
+                if (bestIdx >= 0) {
+                    usedCandIndices.add(bestIdx)
+                    out[hit.vehicle] = candidates[bestIdx].value
+                }
+            }
+        }
+
+        // Strategy 2: Positional left-to-right assignment when synthetic / stacked OCR lines provide 3 ordered odds
+        if (out.size < orderedVehicles.size && orderedVehicles.size == 3) {
+            val preferredPool = candidates.filter { it.isExplicitMultiplier }
+                .ifEmpty { candidates }
+            // Check for a row cluster of size 3, else ordered distinct candidates
+            val groupedByRow = preferredPool.groupBy { it.centerY / ROW_BUCKET_PX }
+                .values
+                .firstOrNull { it.size == 3 }
+                ?.sortedBy { it.centerX }
+                ?: preferredPool.sortedWith(compareBy({ it.lineIndex }, { it.centerX })).takeIf { it.size == 3 }
+
+            if (groupedByRow != null && groupedByRow.size == 3) {
+                orderedVehicles.forEachIndexed { idx, vehicle ->
+                    out.putIfAbsent(vehicle, groupedByRow[idx].value)
+                }
+            }
+        }
+
+        return out
+    }
+
+    private fun extractTrackBarUnknownSpans(
+        elements: List<SpatialElement>,
+        indexedLines: List<IndexedLine>,
+        frameWidth: Int,
+        frameHeight: Int
+    ): Pair<List<NormalizedXSpan>, Boolean> {
+        val safeW = frameWidth.coerceAtLeast(1).toFloat()
+        val topBandLimit = if (frameHeight >= 400) (frameHeight * 0.45f).toInt() else Int.MAX_VALUE
+        val spans = mutableListOf<NormalizedXSpan>()
+        var hasQuestionMarks = false
+
+        for (elem in elements) {
+            if (UNKNOWN_QMARK_REGEX.containsMatchIn(elem.text) ||
+                (elem.text.contains('?') && elem.top <= topBandLimit && elem.text.count { it == '?' } >= 1)
+            ) {
+                if (elem.text.count { it == '?' } >= 2) {
+                    hasQuestionMarks = true
+                    val startX = (elem.left.toFloat() / safeW).coerceIn(0f, 1f)
+                    val endX = (elem.right.toFloat() / safeW).coerceIn(0f, 1f)
+                    if (endX - startX > 0.01f) {
+                        spans.add(NormalizedXSpan(startFraction = startX, endFraction = endX))
+                    }
+                }
+            }
+        }
+
+        if (!hasQuestionMarks) {
+            for (info in indexedLines) {
+                if (info.line.top <= topBandLimit && UNKNOWN_QMARK_REGEX.containsMatchIn(info.line.text)) {
+                    hasQuestionMarks = true
+                    val startX = (info.line.left.toFloat() / safeW).coerceIn(0f, 1f)
+                    val endX = (info.line.right.toFloat() / safeW).coerceIn(0f, 1f)
+                    if (endX - startX > 0.01f) {
+                        spans.add(NormalizedXSpan(startFraction = startX, endFraction = endX))
+                    }
+                }
+            }
+        }
+
+        return spans to hasQuestionMarks
+    }
+
     companion object {
         private const val ROW_BUCKET_PX = 48
         private val WHITESPACE_REGEX = Regex("""\s+""")
@@ -911,5 +1091,17 @@ class RaceOcrParser {
 
         private val WIN_RATE_NOISE_REGEX =
             Regex("""\bWIN\s*(?:RATE|%|PROB)\b""")
+
+        private val COUNTDOWN_NOISE_REGEX =
+            Regex("""\b(?:NEXT\s*\d+\s*S|\d+\s*SEC(?:S)?|TIMER)\b""")
+
+        private val EXPLICIT_ODDS_REGEX =
+            Regex("""^(?:[xX×*]\s*(\d+(?:\.\d{1,2})?)|(\d+(?:\.\d{1,2})?)\s*[xX×])$""")
+
+        private val DECIMAL_ODDS_REGEX =
+            Regex("""^(\d{1,2}\.\d{1,2})$""")
+
+        private val UNKNOWN_QMARK_REGEX =
+            Regex("""\?\s*\?(?:\s*\?)*""")
     }
 }

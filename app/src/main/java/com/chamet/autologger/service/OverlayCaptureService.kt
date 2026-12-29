@@ -39,6 +39,7 @@ import com.chamet.autologger.ChametAutoLoggerApp
 import com.chamet.autologger.R
 import com.chamet.autologger.ai.AiPredictionResult
 import com.chamet.autologger.ai.AiScoringEngine
+import com.chamet.autologger.ai.SpeedSignal
 import com.chamet.autologger.ai.council.CouncilAnalysisSnapshot
 import com.chamet.autologger.ai.council.LocalAiModelId
 import com.chamet.autologger.ai.council.LocalModelPrediction
@@ -49,10 +50,12 @@ import com.chamet.autologger.domain.model.VehicleType
 import com.chamet.autologger.ocr.BitmapPreprocessor
 import com.chamet.autologger.ocr.FrameStatus
 import com.chamet.autologger.ocr.MlKitTextScanner
+import com.chamet.autologger.ocr.NormalizedXSpan
 import com.chamet.autologger.ocr.ParsedOcrFrame
 import com.chamet.autologger.ocr.PodiumWinnerMatcher
 import com.chamet.autologger.ocr.RaceSessionTracker
 import com.chamet.autologger.ocr.SessionFrameUpdate
+import com.chamet.autologger.ocr.TrackBarAnalyzer
 import com.chamet.autologger.ui.MainActivity
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.switchmaterial.SwitchMaterial
@@ -73,6 +76,10 @@ class OverlayCaptureService : LifecycleService() {
     private lateinit var windowManager: WindowManager
     private lateinit var screenCaptureController: ScreenCaptureController
     private lateinit var textScanner: MlKitTextScanner
+    private val trackBarAnalyzer: TrackBarAnalyzer by lazy { TrackBarAnalyzer() }
+    private val trackBarCalibrationStore: TrackBarAnalyzer.CalibrationStore by lazy {
+        TrackBarAnalyzer.CalibrationStore(this)
+    }
 
     private var overlayView: View? = null
     private var layoutParams: WindowManager.LayoutParams? = null
@@ -589,6 +596,7 @@ class OverlayCaptureService : LifecycleService() {
     ): SessionFrameUpdate {
         var framePair: BitmapPreprocessor.PreparedFramePair? = null
         try {
+            val rawHeight = rawBitmap.height
             val useContrast = app.preferences.contrastEnhancementEnabled
             framePair = withContext(Dispatchers.Default) {
                 BitmapPreprocessor.prepareFrameBitmaps(
@@ -671,6 +679,41 @@ class OverlayCaptureService : LifecycleService() {
                 }
             }
 
+            // Analyze track progress bar on colorBitmap in memory (analyzeBitmap immediately recycles colorBitmap)
+            val trackBarResult = withContext(Dispatchers.Default) {
+                if (colorBitmap.isRecycled) {
+                    null
+                } else {
+                    val rawCal = trackBarCalibrationStore.load()
+                    val topCropRatio = if (rawHeight >= 400) 0.02f else 0f
+                    val remainingRatio = (1f - topCropRatio).coerceAtLeast(0.5f)
+                    val adjTop = ((rawCal.topYFraction - topCropRatio) / remainingRatio).coerceIn(0f, 0.90f)
+                    val adjBot = ((rawCal.bottomYFraction - topCropRatio) / remainingRatio)
+                        .coerceIn(adjTop + 0.01f, 1f)
+                    val adjustedCal = rawCal.copy(topYFraction = adjTop, bottomYFraction = adjBot).sanitized
+                    val calSpanW = (adjustedCal.rightXFraction - adjustedCal.leftXFraction).coerceAtLeast(0.05f)
+                    val localUnknownSpans = parsed.trackBarUnknownSpans.mapNotNull { span ->
+                        val s = ((span.startFraction - adjustedCal.leftXFraction) / calSpanW).coerceIn(0f, 1f)
+                        val e = ((span.endFraction - adjustedCal.leftXFraction) / calSpanW).coerceIn(0f, 1f)
+                        if (e - s > 0.01f) NormalizedXSpan(s, e) else null
+                    }
+                    val maskRect = maskedBounds?.let { Rect(it.left, it.top, it.right, it.bottom) }
+                    trackBarAnalyzer.analyzeBitmap(
+                        bitmap = colorBitmap,
+                        calibration = adjustedCal,
+                        unknownOcrSpans = localUnknownSpans,
+                        ocrContainsUnknownText = parsed.ocrContainsUnknownQuestionMarks,
+                        maskedRectInBitmap = maskRect
+                    )
+                }
+            }
+
+            if (trackBarResult != null && !trackBarResult.isDiscarded) {
+                parsed = parsed.copy(
+                    debugSummary = "${parsed.debugSummary} | Bar=${trackBarResult.toFormattedSummary()}"
+                )
+            }
+
             if (app.preferences.debugOcrOverlayEnabled) {
                 Log.d(TAG_OCR, "CLEANED: ${parsed.debugSummary}")
                 Log.d(TAG_OCR, "RAW: ${parsed.rawText.replace("\n", " | ")}")
@@ -682,6 +725,9 @@ class OverlayCaptureService : LifecycleService() {
             val brain = withContext(Dispatchers.IO) {
                 app.repository.getAiBrainStateOnce()
             }
+            val speedMatrix = withContext(Dispatchers.IO) {
+                app.repository.getSpeedMatrixOnce()
+            }
             val now = System.currentTimeMillis()
             val update = withContext(Dispatchers.Default) {
                 synchronized(app.sessionTracker) {
@@ -691,7 +737,9 @@ class OverlayCaptureService : LifecycleService() {
                         brainState = brain,
                         isAutoCapture = isAutoCapture,
                         bypassDebounce = false,
-                        nowMillis = now
+                        nowMillis = now,
+                        trackBarAnalysis = trackBarResult,
+                        speedMatrix = speedMatrix
                     )
                 }
             }
@@ -761,6 +809,7 @@ class OverlayCaptureService : LifecycleService() {
         lifecycleScope.launch {
             val history = withContext(Dispatchers.IO) { app.repository.getAllRoundsOnce() }
             val brain = withContext(Dispatchers.IO) { app.repository.getAiBrainStateOnce() }
+            val speedMatrix = withContext(Dispatchers.IO) { app.repository.getSpeedMatrixOnce() }
             val update = withContext(Dispatchers.Default) {
                 synchronized(app.sessionTracker) {
                     app.sessionTracker.applyManualOverride(
@@ -768,7 +817,8 @@ class OverlayCaptureService : LifecycleService() {
                         slot = slot,
                         lineup = lineup,
                         history = history,
-                        brainState = brain
+                        brainState = brain,
+                        speedMatrix = speedMatrix
                     )
                 }
             }
@@ -783,12 +833,14 @@ class OverlayCaptureService : LifecycleService() {
         lifecycleScope.launch {
             val history = withContext(Dispatchers.IO) { app.repository.getAllRoundsOnce() }
             val brain = withContext(Dispatchers.IO) { app.repository.getAiBrainStateOnce() }
+            val speedMatrix = withContext(Dispatchers.IO) { app.repository.getSpeedMatrixOnce() }
             val update = withContext(Dispatchers.Default) {
                 synchronized(app.sessionTracker) {
                     app.sessionTracker.logManualWinner(
                         winner = winner,
                         history = history,
-                        brainState = brain
+                        brainState = brain,
+                        speedMatrix = speedMatrix
                     )
                 }
             } ?: return@launch
@@ -822,6 +874,17 @@ class OverlayCaptureService : LifecycleService() {
                         it.lineup.toSet() == update.activeLineup.toSet()
                 }
             }
+            val calPred = update.calibratedPrediction
+            val hiddenPred = update.hiddenTrackPrediction
+            val barMixText = update.trackBarAnalysis
+                ?.takeUnless { it.isDiscarded }
+                ?.toFormattedSummary()
+                .orEmpty()
+            val speedProbs = calPred?.carEvaluations?.associate { it.vehicle to it.speedProbPercent }
+                ?: emptyMap()
+            val speedScoreMap = calPred?.carEvaluations?.associate { it.vehicle to it.effectiveSpeed }
+                ?: emptyMap()
+
             prev.copy(
                 isScanning = false,
                 status = update.status,
@@ -840,7 +903,18 @@ class OverlayCaptureService : LifecycleService() {
                 lastCaptureTimeFormatted = timeStr,
                 activeProviderBadge = resolvedProvider,
                 activeModelId = resolvedModel,
-                visionInsightText = update.prediction?.visionReason.orEmpty()
+                visionInsightText = calPred?.reason?.ifBlank { null }
+                    ?: update.prediction?.visionReason.orEmpty(),
+                trackMixFormatted = barMixText,
+                hiddenTrackSummary = hiddenPred?.dominantScenarioLabel.orEmpty(),
+                speedSignal = calPred?.confidenceLabel.orEmpty(),
+                speedStatusPill = calPred?.shortStatusPill.orEmpty(),
+                isSkipSignal = calPred?.signal == SpeedSignal.SKIP,
+                oddsByVehicle = update.oddsByVehicle,
+                speedCarProbabilities = speedProbs,
+                speedScores = speedScoreMap,
+                hiddenTrackPrediction = hiddenPred,
+                calibratedPrediction = calPred
             )
         }
         refreshOverlayUi()
@@ -1221,8 +1295,16 @@ class OverlayCaptureService : LifecycleService() {
         setVisibilityIfChanged(bubbleContainer, if (isExpanded) View.GONE else View.VISIBLE)
         setVisibilityIfChanged(hudContainer, if (isExpanded) View.VISIBLE else View.GONE)
 
+        val calPred = state.calibratedPrediction
         val topPick = state.prediction?.topPick
         val bubbleText = when {
+            calPred != null && calPred.signal == SpeedSignal.SKIP -> "SKIP\nBET"
+            calPred != null && calPred.recommendedPick != null -> String.format(
+                Locale.US,
+                "%s\n%.0f%%",
+                calPred.recommendedPick.name.take(5),
+                calPred.probabilityFor(calPred.recommendedPick)
+            )
             topPick != null -> String.format(
                 Locale.US,
                 "%s\n%.0f%%",
@@ -1313,6 +1395,7 @@ class OverlayCaptureService : LifecycleService() {
         }
 
         bindPredictionRows(
+            state = state,
             prediction = state.prediction,
             councilSnapshot = state.councilSnapshot,
             visionInsight = state.visionInsightText
@@ -1320,14 +1403,100 @@ class OverlayCaptureService : LifecycleService() {
     }
 
     private fun bindPredictionRows(
+        state: OverlayServiceState,
         prediction: AiPredictionResult?,
         councilSnapshot: CouncilAnalysisSnapshot?,
         visionInsight: String
     ) {
         bindCouncilHudStrip(councilSnapshot)
 
+        val calPred = state.calibratedPrediction
+        if (calPred != null && calPred.carEvaluations.isNotEmpty()) {
+            val pickBadgeText = if (calPred.signal == SpeedSignal.SKIP || calPred.recommendedPick == null) {
+                "SKIP • Tight / Low Edge"
+            } else {
+                String.format(
+                    Locale.US,
+                    "★ Pick: %s (%.0f%% • Spd %.0f)",
+                    calPred.recommendedPick.name,
+                    calPred.probabilityFor(calPred.recommendedPick),
+                    calPred.carEvaluations.first().effectiveSpeed
+                )
+            }
+            val pickBadgeColorRes = when (calPred.signal) {
+                SpeedSignal.HIGH_CONFIDENCE -> R.color.accent_emerald
+                SpeedSignal.UPSET_ALERT -> R.color.accent_amber
+                SpeedSignal.SKIP -> R.color.accent_rose
+            }
+            setTextIfChanged(txtTopPickBadge, pickBadgeText)
+            setTextColorIfChanged(
+                txtTopPickBadge,
+                androidx.core.content.ContextCompat.getColor(this, pickBadgeColorRes)
+            )
+            setTextIfChanged(txtConfidenceBadge, calPred.shortStatusPill)
+            setTextColorIfChanged(
+                txtConfidenceBadge,
+                androidx.core.content.ContextCompat.getColor(this, pickBadgeColorRes)
+            )
+
+            val trackHint = state.hiddenTrackSummary.ifBlank { state.trackMixFormatted }
+            val reasonLine = buildString {
+                if (trackHint.isNotBlank()) {
+                    append(trackHint)
+                    append(" • ")
+                }
+                append(calPred.reason.ifBlank { visionInsight })
+            }.trim()
+            if (reasonLine.isNotBlank()) {
+                setVisibilityIfChanged(txtVisionReason, View.VISIBLE)
+                setTextIfChanged(txtVisionReason, reasonLine)
+            } else {
+                setVisibilityIfChanged(txtVisionReason, View.GONE)
+            }
+
+            setVisibilityIfChanged(txtPredEmpty, View.GONE)
+
+            val rows = listOf(
+                Quad(predRow1, txtPredName1, txtPredPct1, txtPredReason1, barPred1),
+                Quad(predRow2, txtPredName2, txtPredPct2, txtPredReason2, barPred2),
+                Quad(predRow3, txtPredName3, txtPredPct3, txtPredReason3, barPred3)
+            )
+            rows.forEachIndexed { index, holder ->
+                val eval = calPred.carEvaluations.getOrNull(index)
+                if (eval == null) {
+                    setVisibilityIfChanged(holder.row, View.GONE)
+                } else {
+                    setVisibilityIfChanged(holder.row, View.VISIBLE)
+                    setTextIfChanged(holder.name, "#${index + 1} ${eval.vehicle.name}")
+                    setTextIfChanged(
+                        holder.pct,
+                        String.format(Locale.US, "%.1f%%", eval.speedProbPercent)
+                    )
+                    val oddsPart = eval.ocrOdds?.let {
+                        String.format(Locale.US, " | %.2fx (%+.0f%%)", it, eval.edgePercent ?: 0.0)
+                    }.orEmpty()
+                    setTextIfChanged(
+                        holder.reason,
+                        String.format(
+                            Locale.US,
+                            "Spd %.0f • Cal %.0f%%%s",
+                            eval.effectiveSpeed,
+                            eval.calibratedProbPercent,
+                            oddsPart
+                        )
+                    )
+                    setProgressIfChanged(holder.bar, eval.speedProbPercent.toInt().coerceIn(0, 100))
+                }
+            }
+            return
+        }
+
         if (prediction == null || prediction.predictions.isEmpty()) {
             setTextIfChanged(txtTopPickBadge, "AI Prediction")
+            setTextColorIfChanged(
+                txtTopPickBadge,
+                androidx.core.content.ContextCompat.getColor(this, R.color.accent_emerald)
+            )
             setTextIfChanged(txtConfidenceBadge, "IDLE")
             setTextColorIfChanged(
                 txtConfidenceBadge,
@@ -1364,6 +1533,10 @@ class OverlayCaptureService : LifecycleService() {
             else -> "AI Prediction"
         }
         setTextIfChanged(txtTopPickBadge, pickText)
+        setTextColorIfChanged(
+            txtTopPickBadge,
+            androidx.core.content.ContextCompat.getColor(this, R.color.accent_emerald)
+        )
 
         val badgeText = when {
             consensus != null -> consensus.consensusBadge

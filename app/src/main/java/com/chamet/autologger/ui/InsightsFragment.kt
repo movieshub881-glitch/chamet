@@ -1,9 +1,16 @@
 package com.chamet.autologger.ui
 
+import android.graphics.Typeface
 import android.os.Bundle
+import android.text.InputType
+import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.Lifecycle
@@ -12,17 +19,23 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.chamet.autologger.ChametAutoLoggerApp
 import com.chamet.autologger.R
 import com.chamet.autologger.ai.AiInsightsSummary
-import com.chamet.autologger.ai.council.LocalAiModelId
+import com.chamet.autologger.ai.SelfTrainer
+import com.chamet.autologger.ai.Step3InsightsSummary
 import com.chamet.autologger.ai.council.CouncilConsensusEngine
 import com.chamet.autologger.ai.council.ModelAccuracyStat
 import com.chamet.autologger.databinding.FragmentInsightsBinding
 import com.chamet.autologger.databinding.ItemProviderAccuracyBinding
 import com.chamet.autologger.databinding.ItemTrackInsightBinding
+import com.chamet.autologger.domain.model.SpeedMatrix
+import com.chamet.autologger.domain.model.TrackType
+import com.chamet.autologger.domain.model.VehicleType
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
+import kotlin.math.abs
 
 class InsightsFragment : Fragment() {
 
@@ -31,6 +44,15 @@ class InsightsFragment : Fragment() {
 
     private val app: ChametAutoLoggerApp
         get() = requireActivity().application as ChametAutoLoggerApp
+
+    private val selfTrainer by lazy { SelfTrainer() }
+
+    private data class CombinedInsightsState(
+        val summary: AiInsightsSummary,
+        val leaderboard: List<ModelAccuracyStat>,
+        val step3: Step3InsightsSummary,
+        val speedMatrix: SpeedMatrix
+    )
 
     override fun onCreateView(
         inflater: LayoutInflater,
@@ -43,6 +65,9 @@ class InsightsFragment : Fragment() {
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
+        binding.btnResetSpeedMatrix.setOnClickListener {
+            confirmResetSpeedMatrix()
+        }
         observeInsights()
     }
 
@@ -56,15 +81,17 @@ class InsightsFragment : Fragment() {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 combine(
                     app.repository.observeAllRounds(),
-                    app.repository.observeAiBrainState()
-                ) { rounds, brain ->
+                    app.repository.observeAiBrainState(),
+                    app.repository.observeSpeedMatrix()
+                ) { rounds, brain, matrix ->
                     withContext(Dispatchers.Default) {
                         val summary = app.aiScoringEngine.computeInsights(rounds, brain)
                         val leaderboard = CouncilConsensusEngine.computeLeaderboard(rounds, brain)
-                        summary to leaderboard
+                        val step3 = selfTrainer.computeInsightsSummary(rounds, brain)
+                        CombinedInsightsState(summary, leaderboard, step3, matrix)
                     }
-                }.collect { (summary, leaderboard) ->
-                    renderSummary(summary, leaderboard)
+                }.collect { state ->
+                    renderSummary(state.summary, state.leaderboard, state.step3, state.speedMatrix)
                 }
             }
         }
@@ -72,7 +99,9 @@ class InsightsFragment : Fragment() {
 
     private fun renderSummary(
         summary: AiInsightsSummary,
-        leaderboard: List<ModelAccuracyStat>
+        leaderboard: List<ModelAccuracyStat>,
+        step3: Step3InsightsSummary,
+        speedMatrix: SpeedMatrix
     ) {
         val ctx = context ?: return
 
@@ -123,6 +152,41 @@ class InsightsFragment : Fragment() {
         binding.txtInsightFactorBreakdown.text = summary.allFactorsSorted.joinToString("  |  ") {
             String.format(Locale.US, "%s %.1f%%", it.label, it.weightPercent)
         }
+
+        // Render Step 3 Calibration Metrics
+        val highHits = if (step3.highConfidenceEvaluated > 0) {
+            ((step3.highConfidenceHitRatePercent * step3.highConfidenceEvaluated) / 100.0).toInt()
+        } else {
+            0
+        }
+        binding.txtInsightHighConfHit.text =
+            String.format(Locale.US, "%.1f%%", step3.highConfidenceHitRatePercent)
+        binding.txtInsightHighConfSub.text = "$highHits/${step3.highConfidenceEvaluated} picks"
+
+        binding.txtInsightSkipRate.text =
+            String.format(Locale.US, "%.1f%%", step3.skipRatePercent)
+        binding.txtInsightSkipSub.text = "${step3.skipCount}/${step3.evaluatedRounds} skipped"
+
+        val hiddenHits = if (step3.hiddenTrackEvaluated > 0) {
+            ((step3.hiddenTrackAccuracyPercent * step3.hiddenTrackEvaluated) / 100.0).toInt()
+        } else {
+            0
+        }
+        binding.txtInsightHiddenAcc.text =
+            String.format(Locale.US, "%.1f%%", step3.hiddenTrackAccuracyPercent)
+        binding.txtInsightHiddenSub.text = "$hiddenHits/${step3.hiddenTrackEvaluated} hidden"
+
+        binding.txtInsightStep3Weights.text = String.format(
+            Locale.US,
+            "Calibration: Speed %.1f%% | Odds %.1f%% | Momentum %.1f%% | Upsets %d",
+            step3.speedWeightPercent,
+            step3.oddsWeightPercent,
+            step3.momentumWeightPercent,
+            step3.upsetAlertCount
+        )
+
+        // Render interactive 6x9 Speed Matrix editor grid
+        renderSpeedMatrixTable(speedMatrix)
 
         // Render 11-Model Local AI Leaderboard (#1..#11 ranked by live Accuracy %)
         val leader = leaderboard.firstOrNull { it.hasData }
@@ -240,5 +304,164 @@ class InsightsFragment : Fragment() {
 
             binding.trackInsightsContainer.addView(rowBinding.root)
         }
+    }
+
+    private fun renderSpeedMatrixTable(matrix: SpeedMatrix) {
+        val ctx = context ?: return
+        val container = binding.speedMatrixTableContainer
+        container.removeAllViews()
+
+        val density = resources.displayMetrics.density
+        val cellW = (52 * density).toInt()
+        val labelW = (58 * density).toInt()
+        val cellH = (32 * density).toInt()
+
+        // Header row
+        val headerRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        headerRow.addView(
+            makeMatrixCell(
+                label = "TRK\\CAR",
+                widthPx = labelW,
+                heightPx = cellH,
+                textColor = ContextCompat.getColor(ctx, R.color.accent_cyan),
+                bgColor = ContextCompat.getColor(ctx, R.color.bg_primary),
+                bold = true
+            )
+        )
+        for (v in VehicleType.entries) {
+            val shortV = if (v == VehicleType.MONSTER) "MNSTR" else v.name.take(5)
+            headerRow.addView(
+                makeMatrixCell(
+                    label = shortV,
+                    widthPx = cellW,
+                    heightPx = cellH,
+                    textColor = ContextCompat.getColor(ctx, R.color.text_secondary),
+                    bgColor = ContextCompat.getColor(ctx, R.color.bg_primary),
+                    bold = true
+                )
+            )
+        }
+        container.addView(headerRow)
+
+        // 6 track rows × 9 vehicle columns
+        for (track in TrackType.entries) {
+            val row = LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+            }
+            row.addView(
+                makeMatrixCell(
+                    label = track.name,
+                    widthPx = labelW,
+                    heightPx = cellH,
+                    textColor = ContextCompat.getColor(ctx, R.color.accent_cyan),
+                    bgColor = ContextCompat.getColor(ctx, R.color.bg_surface_elevated),
+                    bold = true
+                )
+            )
+            for (vehicle in VehicleType.entries) {
+                val speed = matrix.getSpeed(track, vehicle)
+                val defSpeed = SpeedMatrix.DEFAULT.getSpeed(track, vehicle)
+                val isModified = abs(speed - defSpeed) > 0.05
+                val cellColor = when {
+                    isModified -> ContextCompat.getColor(ctx, R.color.accent_amber)
+                    speed >= 90.0 -> ContextCompat.getColor(ctx, R.color.accent_emerald)
+                    speed <= 45.0 -> ContextCompat.getColor(ctx, R.color.text_muted)
+                    else -> ContextCompat.getColor(ctx, R.color.text_primary)
+                }
+                val cellView = makeMatrixCell(
+                    label = String.format(Locale.US, "%.0f", speed),
+                    widthPx = cellW,
+                    heightPx = cellH,
+                    textColor = cellColor,
+                    bgColor = ContextCompat.getColor(ctx, R.color.bg_surface_elevated),
+                    bold = isModified || speed >= 90.0
+                ).apply {
+                    isClickable = true
+                    isFocusable = true
+                    setOnClickListener {
+                        showEditSpeedCellDialog(track, vehicle, speed)
+                    }
+                }
+                row.addView(cellView)
+            }
+            container.addView(row)
+        }
+    }
+
+    private fun makeMatrixCell(
+        label: String,
+        widthPx: Int,
+        heightPx: Int,
+        textColor: Int,
+        bgColor: Int,
+        bold: Boolean
+    ): TextView {
+        return TextView(requireContext()).apply {
+            text = label
+            gravity = Gravity.CENTER
+            textSize = 10.5f
+            setTextColor(textColor)
+            setBackgroundColor(bgColor)
+            if (bold) setTypeface(typeface, Typeface.BOLD)
+            layoutParams = LinearLayout.LayoutParams(widthPx, heightPx).apply {
+                setMargins(1, 1, 1, 1)
+            }
+        }
+    }
+
+    private fun showEditSpeedCellDialog(
+        track: TrackType,
+        vehicle: VehicleType,
+        currentSpeed: Double
+    ) {
+        val ctx = context ?: return
+        val input = EditText(ctx).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            setText(String.format(Locale.US, "%.1f", currentSpeed))
+            setSelection(text.length)
+        }
+        val defVal = SpeedMatrix.DEFAULT.getSpeed(track, vehicle)
+        MaterialAlertDialogBuilder(ctx)
+            .setTitle("Edit Speed: ${track.name} × ${vehicle.name}")
+            .setMessage("Default value: ${String.format(Locale.US, "%.1f", defVal)} (Allowed: 1 – 200)")
+            .setView(input)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Save") { _, _ ->
+                val parsed = input.text?.toString()?.toDoubleOrNull()
+                if (parsed == null || parsed < 1.0 || parsed > 200.0) {
+                    Toast.makeText(ctx, "Enter a speed between 1 and 200", Toast.LENGTH_SHORT).show()
+                } else {
+                    viewLifecycleOwner.lifecycleScope.launch {
+                        withContext(Dispatchers.IO) {
+                            app.repository.updateSpeedCell(track, vehicle, parsed)
+                        }
+                        Toast.makeText(
+                            ctx,
+                            "Updated ${track.name} × ${vehicle.name} = $parsed",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+            }
+            .show()
+    }
+
+    private fun confirmResetSpeedMatrix() {
+        val ctx = context ?: return
+        MaterialAlertDialogBuilder(ctx)
+            .setTitle("Reset Speed Matrix?")
+            .setMessage("Restore all 6×9 track-vehicle baseline speeds back to factory defaults?")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Reset") { _, _ ->
+                viewLifecycleOwner.lifecycleScope.launch {
+                    withContext(Dispatchers.IO) {
+                        app.repository.resetSpeedMatrixToDefaults()
+                    }
+                    Toast.makeText(ctx, "Speed Matrix restored to defaults", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .show()
     }
 }

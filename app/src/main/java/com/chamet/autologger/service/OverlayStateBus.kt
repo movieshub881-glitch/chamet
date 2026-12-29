@@ -32,7 +32,17 @@ data class OverlayServiceState(
     val lastCaptureTimeFormatted: String? = null,
     val activeProviderBadge: String = "11-AI Council",
     val activeModelId: String = "Stacking Judge",
-    val visionInsightText: String = ""
+    val visionInsightText: String = "",
+    val trackMixFormatted: String = "",
+    val hiddenTrackSummary: String = "",
+    val speedSignal: String = "",
+    val speedStatusPill: String = "",
+    val isSkipSignal: Boolean = false,
+    val oddsByVehicle: Map<VehicleType, Double> = emptyMap(),
+    val speedCarProbabilities: Map<VehicleType, Double> = emptyMap(),
+    val speedScores: Map<VehicleType, Double> = emptyMap(),
+    val hiddenTrackPrediction: com.chamet.autologger.ai.HiddenTrackPredictionResult? = null,
+    val calibratedPrediction: com.chamet.autologger.ai.CalibratedPredictionResult? = null
 )
 
 object OverlayStateBus {

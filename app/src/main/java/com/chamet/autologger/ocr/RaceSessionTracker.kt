@@ -2,10 +2,16 @@ package com.chamet.autologger.ocr
 
 import com.chamet.autologger.ai.AiPredictionResult
 import com.chamet.autologger.ai.AiScoringEngine
+import com.chamet.autologger.ai.CalibratedPredictionResult
+import com.chamet.autologger.ai.HiddenTrackPredictionResult
+import com.chamet.autologger.ai.HiddenTrackPredictor
+import com.chamet.autologger.ai.HiddenTrackTransitionTable
+import com.chamet.autologger.ai.SelfTrainer
 import com.chamet.autologger.ai.council.CouncilAnalysisSnapshot
 import com.chamet.autologger.ai.council.CouncilConsensusEngine
 import com.chamet.autologger.domain.model.AiBrainState
 import com.chamet.autologger.domain.model.RaceRound
+import com.chamet.autologger.domain.model.SpeedMatrix
 import com.chamet.autologger.domain.model.TrackType
 import com.chamet.autologger.domain.model.VehicleType
 import java.text.SimpleDateFormat
@@ -35,15 +41,27 @@ data class SessionFrameUpdate(
     val consensusInfo: String,
     val rawOcrDebugText: String,
     val cleanedOcrDebugText: String,
-    val councilSnapshot: CouncilAnalysisSnapshot? = null
+    val councilSnapshot: CouncilAnalysisSnapshot? = null,
+    val trackBarAnalysis: TrackBarAnalysisResult? = null,
+    val hiddenTrackPrediction: HiddenTrackPredictionResult? = null,
+    val calibratedPrediction: CalibratedPredictionResult? = null,
+    val oddsByVehicle: Map<VehicleType, Double> = emptyMap()
 )
 
 class RaceSessionTracker(
     private val aiEngine: AiScoringEngine = AiScoringEngine(),
-    private val consensusBuffer: OcrConsensusBuffer = OcrConsensusBuffer(requiredConsecutiveFrames = 2)
+    private val consensusBuffer: OcrConsensusBuffer = OcrConsensusBuffer(requiredConsecutiveFrames = 2),
+    private val selfTrainer: SelfTrainer = SelfTrainer()
 ) {
     private var lastPrediction: AiPredictionResult? = null
     private var lastCouncilSnapshot: CouncilAnalysisSnapshot? = null
+    private var lastHiddenPrediction: HiddenTrackPredictionResult? = null
+    private var lastCalibratedPrediction: CalibratedPredictionResult? = null
+    private var lastTrackBarAnalysis: TrackBarAnalysisResult? = null
+    private var lastBettingVisibleSegments: Map<TrackType, Double> = emptyMap()
+    private var lastRevealedSegments: Map<TrackType, Double> = emptyMap()
+    private var lastOddsByVehicle: Map<VehicleType, Double> = emptyMap()
+
     private var lastLoggedSignature: String? = null
     private var lastLoggedAtMillis: Long = 0L
     private var nonWinnerFramesSinceLog: Int = 0
@@ -81,7 +99,9 @@ class RaceSessionTracker(
         brainState: AiBrainState = AiBrainState(),
         isAutoCapture: Boolean,
         bypassDebounce: Boolean = false,
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        trackBarAnalysis: TrackBarAnalysisResult? = null,
+        speedMatrix: SpeedMatrix = SpeedMatrix.DEFAULT
     ): SessionFrameUpdate {
         val consensus = consensusBuffer.submit(frame, bypassDebounce = bypassDebounce)
         val priorConfirmedLineup = currentLineup
@@ -106,6 +126,13 @@ class RaceSessionTracker(
                 (roundJustCompleted && nonWinnerFramesSinceLog >= 2 && (nowMillis - lastLoggedAtMillis) >= 6_000L)
             if (lineupChanged || trackChanged || slotChanged || sustainedGapBetweenRaces) {
                 lastLoggedSignature = null
+                if (lineupChanged || trackChanged || slotChanged) {
+                    lastBettingVisibleSegments = emptyMap()
+                    lastRevealedSegments = emptyMap()
+                    lastOddsByVehicle = emptyMap()
+                    lastHiddenPrediction = null
+                    lastCalibratedPrediction = null
+                }
             }
         } else {
             nonWinnerFramesSinceLog = 0
@@ -117,6 +144,11 @@ class RaceSessionTracker(
             if (consensus.confirmedLineup != priorConfirmedLineup) {
                 roundJustCompleted = false
                 hasLeftLoggedFinishScreen = false
+                lastBettingVisibleSegments = emptyMap()
+                lastRevealedSegments = emptyMap()
+                lastOddsByVehicle = emptyMap()
+                lastHiddenPrediction = null
+                lastCalibratedPrediction = null
             }
             if (!roundJustCompleted) {
                 currentLineup = consensus.confirmedLineup
@@ -181,6 +213,32 @@ class RaceSessionTracker(
         val lineup = currentLineup
         val consensusLabel = buildConsensusInfo(consensus)
 
+        // Update Step 3 track bar segments and OCR odds in memory
+        if (frame.oddsByVehicle.isNotEmpty()) {
+            val mergedOdds = LinkedHashMap<VehicleType, Double>(lastOddsByVehicle)
+            for ((car, odd) in frame.oddsByVehicle) {
+                mergedOdds[car] = odd
+            }
+            lastOddsByVehicle = mergedOdds
+        }
+        val activeOdds = lastOddsByVehicle.filterKeys { it in lineup }
+
+        val effectiveBarAnalysis = trackBarAnalysis?.takeUnless { it.isDiscarded }
+        if (effectiveBarAnalysis != null) {
+            lastTrackBarAnalysis = effectiveBarAnalysis
+            val (visibleSegments, unknownPct) = HiddenTrackPredictor.extractVisibleSegmentsFromAnalysis(
+                analysis = effectiveBarAnalysis,
+                fallbackVisibleTrack = track ?: frame.trackType
+            )
+            if (visibleSegments.isNotEmpty()) {
+                if (unknownPct >= 8.0 && validatedWinner == null) {
+                    lastBettingVisibleSegments = visibleSegments
+                } else if (unknownPct < 15.0) {
+                    lastRevealedSegments = visibleSegments
+                }
+            }
+        }
+
         val resolvedPreSlot = (slot ?: 1).coerceIn(1, 3)
         var matchingCouncil = if (track != null && lineup.size == 3) {
             lastCouncilSnapshot?.takeIf {
@@ -210,12 +268,30 @@ class RaceSessionTracker(
             null
         }
 
+        val step3Pair = if (track != null && lineup.size == 3) {
+            evaluateStep3Pair(
+                track = track,
+                lineup = lineup,
+                history = history,
+                brainState = brainState,
+                trackBarAnalysis = effectiveBarAnalysis ?: lastTrackBarAnalysis,
+                oddsByVehicle = activeOdds,
+                speedMatrix = speedMatrix
+            )
+        } else {
+            null
+        }
+        val hiddenPred = step3Pair?.first
+        val calibratedPred = step3Pair?.second
+
         if (validatedWinner == null) {
             val hasUnconfirmedCandidate = frame.trackType != null || frame.trackSlot != null || frame.vehicles.isNotEmpty()
             return when {
                 prediction != null -> SessionFrameUpdate(
                     status = FrameStatus.LIVE_PREDICTION_READY,
-                    statusMessage = if (matchingCouncil != null) {
+                    statusMessage = calibratedPred?.shortStatusPill?.let {
+                        "$it • ${track!!.name}-${slot ?: "?"}"
+                    } ?: if (matchingCouncil != null) {
                         "${matchingCouncil.consensus.consensusBadge} • ${track!!.name}-${slot ?: "?"}"
                     } else {
                         "11-AI Ready • ${track!!.name}-${slot ?: "?"}"
@@ -231,7 +307,11 @@ class RaceSessionTracker(
                     consensusInfo = consensusLabel,
                     rawOcrDebugText = frame.rawText,
                     cleanedOcrDebugText = frame.debugSummary,
-                    councilSnapshot = matchingCouncil
+                    councilSnapshot = matchingCouncil,
+                    trackBarAnalysis = effectiveBarAnalysis ?: lastTrackBarAnalysis,
+                    hiddenTrackPrediction = hiddenPred,
+                    calibratedPrediction = calibratedPred,
+                    oddsByVehicle = activeOdds
                 )
                 hasUnconfirmedCandidate -> SessionFrameUpdate(
                     status = FrameStatus.PENDING_CONSENSUS,
@@ -247,7 +327,9 @@ class RaceSessionTracker(
                     consensusInfo = consensusLabel,
                     rawOcrDebugText = frame.rawText,
                     cleanedOcrDebugText = frame.debugSummary,
-                    councilSnapshot = matchingCouncil
+                    councilSnapshot = matchingCouncil,
+                    trackBarAnalysis = effectiveBarAnalysis ?: lastTrackBarAnalysis,
+                    oddsByVehicle = activeOdds
                 )
                 else -> SessionFrameUpdate(
                     status = FrameStatus.NO_RACE_DETECTED,
@@ -263,7 +345,8 @@ class RaceSessionTracker(
                     consensusInfo = consensusLabel,
                     rawOcrDebugText = frame.rawText,
                     cleanedOcrDebugText = frame.debugSummary,
-                    councilSnapshot = matchingCouncil
+                    councilSnapshot = matchingCouncil,
+                    trackBarAnalysis = effectiveBarAnalysis ?: lastTrackBarAnalysis
                 )
             }
         }
@@ -289,7 +372,9 @@ class RaceSessionTracker(
                 consensusInfo = consensusLabel,
                 rawOcrDebugText = frame.rawText,
                 cleanedOcrDebugText = frame.debugSummary,
-                councilSnapshot = lastCouncilSnapshot
+                councilSnapshot = lastCouncilSnapshot,
+                trackBarAnalysis = effectiveBarAnalysis ?: lastTrackBarAnalysis,
+                oddsByVehicle = activeOdds
             )
         }
 
@@ -304,6 +389,16 @@ class RaceSessionTracker(
             matchingCouncil = freshSnap
             prediction = freshPred
         }
+
+        val finalStep3Pair = step3Pair ?: evaluateStep3Pair(
+            track = resolvedTrack,
+            lineup = lineup,
+            history = history,
+            brainState = brainState,
+            trackBarAnalysis = effectiveBarAnalysis ?: lastTrackBarAnalysis,
+            oddsByVehicle = activeOdds,
+            speedMatrix = speedMatrix
+        )
 
         return commitRoundAndLearn(
             track = resolvedTrack,
@@ -320,7 +415,12 @@ class RaceSessionTracker(
             consensusInfo = consensusLabel,
             rawText = frame.rawText,
             cleanedText = frame.debugSummary,
-            nowMillis = nowMillis
+            nowMillis = nowMillis,
+            trackBarAnalysis = effectiveBarAnalysis ?: lastTrackBarAnalysis,
+            hiddenPrediction = finalStep3Pair.first,
+            calibratedPrediction = finalStep3Pair.second,
+            oddsByVehicle = activeOdds,
+            speedMatrix = speedMatrix
         )
     }
 
@@ -329,7 +429,8 @@ class RaceSessionTracker(
         slot: Int? = null,
         lineup: List<VehicleType>? = null,
         history: List<RaceRound>,
-        brainState: AiBrainState
+        brainState: AiBrainState,
+        speedMatrix: SpeedMatrix = SpeedMatrix.DEFAULT
     ): SessionFrameUpdate {
         consensusBuffer.applyManualOverride(track, slot, lineup)
         if (track != null) currentTrack = track
@@ -342,6 +443,8 @@ class RaceSessionTracker(
 
         lastLoggedSignature = null
         lastCouncilSnapshot = null
+        lastHiddenPrediction = null
+        lastCalibratedPrediction = null
 
         val activeT = currentTrack
         val activeS = currentSlot
@@ -361,9 +464,25 @@ class RaceSessionTracker(
         val snapshot = pair?.first
         val prediction = pair?.second
 
+        val step3Pair = if (activeT != null && activeL.size == 3) {
+            evaluateStep3Pair(
+                track = activeT,
+                lineup = activeL,
+                history = history,
+                brainState = brainState,
+                trackBarAnalysis = lastTrackBarAnalysis,
+                oddsByVehicle = lastOddsByVehicle.filterKeys { it in activeL },
+                speedMatrix = speedMatrix
+            )
+        } else {
+            null
+        }
+
         return SessionFrameUpdate(
             status = if (prediction != null) FrameStatus.LIVE_PREDICTION_READY else FrameStatus.WAITING_FOR_MISSING_FIELDS,
-            statusMessage = if (prediction != null) {
+            statusMessage = if (step3Pair != null && activeT != null) {
+                "${step3Pair.second.shortStatusPill} • ${activeT.name}-${activeS ?: "?"}"
+            } else if (prediction != null) {
                 "Manual Override • ${activeT!!.name}-${activeS ?: "?"}"
             } else {
                 buildMissingHint(activeT, activeS, activeL, null)
@@ -379,7 +498,11 @@ class RaceSessionTracker(
             consensusInfo = snapshot?.consensus?.consensusBadge ?: "MANUAL",
             rawOcrDebugText = "",
             cleanedOcrDebugText = "Manual: ${activeT?.name ?: "--"}-${activeS ?: "?"} | ${activeL.joinToString(",") { it.name }}",
-            councilSnapshot = snapshot
+            councilSnapshot = snapshot,
+            trackBarAnalysis = lastTrackBarAnalysis,
+            hiddenTrackPrediction = step3Pair?.first,
+            calibratedPrediction = step3Pair?.second,
+            oddsByVehicle = lastOddsByVehicle.filterKeys { it in activeL }
         )
     }
 
@@ -408,6 +531,46 @@ class RaceSessionTracker(
             lastPrediction = toConsensusAiPrediction(snapshot)
         }
         return snapshot
+    }
+
+    private fun evaluateStep3Pair(
+        track: TrackType,
+        lineup: List<VehicleType>,
+        history: List<RaceRound>,
+        brainState: AiBrainState,
+        trackBarAnalysis: TrackBarAnalysisResult?,
+        oddsByVehicle: Map<VehicleType, Double>,
+        speedMatrix: SpeedMatrix
+    ): Pair<HiddenTrackPredictionResult, CalibratedPredictionResult> {
+        val persistedTable = HiddenTrackTransitionTable.fromJson(
+            brainState.step3Calibration.transitionStateJson
+        )
+        val hiddenPred = HiddenTrackPredictor.predictFromBarAnalysis(
+            analysis = trackBarAnalysis,
+            fallbackVisibleTrack = track,
+            history = history,
+            persistedTable = persistedTable
+        )
+        val (visibleSegments, _) = HiddenTrackPredictor.extractVisibleSegmentsFromAnalysis(
+            analysis = trackBarAnalysis,
+            fallbackVisibleTrack = track
+        )
+        val calibratedPred = selfTrainer.evaluateLiveRace(
+            candidates = lineup,
+            scenarios = hiddenPred.scenarios,
+            visibleTrackHint = track,
+            visibleSegments = visibleSegments,
+            oddsByVehicle = oddsByVehicle,
+            history = history,
+            speedMatrix = speedMatrix,
+            calibration = brainState.step3Calibration,
+            hiddenPrediction = hiddenPred
+        )
+        if (!roundJustCompleted) {
+            lastHiddenPrediction = hiddenPred
+            lastCalibratedPrediction = calibratedPred
+        }
+        return hiddenPred to calibratedPred
     }
 
     private fun evaluateLocalCouncilPair(
@@ -468,7 +631,8 @@ class RaceSessionTracker(
         winner: VehicleType,
         history: List<RaceRound>,
         brainState: AiBrainState,
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        speedMatrix: SpeedMatrix = SpeedMatrix.DEFAULT
     ): SessionFrameUpdate? {
         val track = currentTrack ?: return null
         val slot = currentSlot ?: 1
@@ -484,6 +648,16 @@ class RaceSessionTracker(
         } else {
             evaluateLocalCouncilPair(track, slot, lineup, history, brainState)
         }
+        val activeOdds = lastOddsByVehicle.filterKeys { it in lineup }
+        val step3Pair = evaluateStep3Pair(
+            track = track,
+            lineup = lineup,
+            history = history,
+            brainState = brainState,
+            trackBarAnalysis = lastTrackBarAnalysis,
+            oddsByVehicle = activeOdds,
+            speedMatrix = speedMatrix
+        )
 
         return commitRoundAndLearn(
             track = track,
@@ -500,7 +674,12 @@ class RaceSessionTracker(
             consensusInfo = "QUICK-LOG",
             rawText = "",
             cleanedText = "Quick-Log ${track.name}-$slot Win=${winner.name}",
-            nowMillis = nowMillis
+            nowMillis = nowMillis,
+            trackBarAnalysis = lastTrackBarAnalysis,
+            hiddenPrediction = step3Pair.first,
+            calibratedPrediction = step3Pair.second,
+            oddsByVehicle = activeOdds,
+            speedMatrix = speedMatrix
         )
     }
 
@@ -519,7 +698,12 @@ class RaceSessionTracker(
         consensusInfo: String,
         rawText: String,
         cleanedText: String,
-        nowMillis: Long
+        nowMillis: Long,
+        trackBarAnalysis: TrackBarAnalysisResult? = null,
+        hiddenPrediction: HiddenTrackPredictionResult? = null,
+        calibratedPrediction: CalibratedPredictionResult? = null,
+        oddsByVehicle: Map<VehicleType, Double> = emptyMap(),
+        speedMatrix: SpeedMatrix = SpeedMatrix.DEFAULT
     ): SessionFrameUpdate {
         val signature = "${track.name}-$slot-${lineup.joinToString(",") { it.name }}-${winner.name}"
         val matchingCouncil = (councilSnapshot ?: lastCouncilSnapshot)?.takeIf {
@@ -538,6 +722,20 @@ class RaceSessionTracker(
             it.trackType == track && it.trackSlot == slot &&
                 it.predictions.map { p -> p.vehicle }.toSet() == lineup.toSet()
         } ?: toConsensusAiPrediction(matchingCouncil)
+
+        val effectiveOdds = oddsByVehicle.ifEmpty { lastOddsByVehicle.filterKeys { it in lineup } }
+        val activeHiddenPred = hiddenPrediction ?: lastHiddenPrediction
+        val effectiveCalibrated = (calibratedPrediction ?: lastCalibratedPrediction)?.takeIf {
+            it.candidates.toSet() == lineup.toSet()
+        } ?: evaluateStep3Pair(
+            track = track,
+            lineup = lineup,
+            history = history,
+            brainState = brainState,
+            trackBarAnalysis = trackBarAnalysis ?: lastTrackBarAnalysis,
+            oddsByVehicle = effectiveOdds,
+            speedMatrix = speedMatrix
+        ).second
 
         val isDuplicateOcr = if (isManualQuickSave) {
             signature == lastQuickSaveSignature && (nowMillis - lastQuickSaveAtMillis) < QUICK_SAVE_DEBOUNCE_MS
@@ -561,15 +759,57 @@ class RaceSessionTracker(
                 consensusInfo = consensusInfo,
                 rawOcrDebugText = rawText,
                 cleanedOcrDebugText = cleanedText,
-                councilSnapshot = matchingCouncil
+                councilSnapshot = matchingCouncil,
+                trackBarAnalysis = trackBarAnalysis,
+                hiddenTrackPrediction = activeHiddenPred,
+                calibratedPrediction = effectiveCalibrated,
+                oddsByVehicle = effectiveOdds
             )
         }
 
-        val updatedBrain = CouncilConsensusEngine.updateCouncilAndModelBrain(
+        val updatedCouncilBrain = CouncilConsensusEngine.updateCouncilAndModelBrain(
             currentBrain = brainState,
             snapshot = matchingCouncil,
             actualWinner = winner,
             aiScoringEngine = aiEngine
+        )
+
+        // Resolve ground-truth track segment percentages from finished bar capture or prior revealed frame
+        val revealedSegments: Map<TrackType, Double> = run {
+            val bar = trackBarAnalysis?.takeUnless { it.isDiscarded }
+            if (bar != null) {
+                val (segs, unknownPct) = HiddenTrackPredictor.extractVisibleSegmentsFromAnalysis(bar, track)
+                if (segs.isNotEmpty() && unknownPct < 15.0) {
+                    val sum = segs.values.sum().coerceAtLeast(1.0)
+                    return@run segs.mapValues { (_, pct) -> (pct / sum) * 100.0 }
+                }
+            }
+            if (lastRevealedSegments.isNotEmpty()) {
+                val sum = lastRevealedSegments.values.sum().coerceAtLeast(1.0)
+                lastRevealedSegments.mapValues { (_, pct) -> (pct / sum) * 100.0 }
+            } else {
+                mapOf(track to 100.0)
+            }
+        }
+
+        val previousRoundTracks = history.maxByOrNull { it.timestampMillis }?.let { prev ->
+            if (prev.segmentPercentages.isNotEmpty()) {
+                prev.segmentPercentages.entries.sortedByDescending { it.value }.map { it.key }
+            } else {
+                listOf(prev.trackType)
+            }
+        } ?: emptyList()
+
+        val trainerOutcome = selfTrainer.trainOnCompletedRound(
+            calibration = updatedCouncilBrain.step3Calibration,
+            actualWinner = winner,
+            actualSegments = revealedSegments,
+            visibleHintSegments = lastBettingVisibleSegments,
+            previousRoundTracks = previousRoundTracks,
+            prediction = effectiveCalibrated
+        )
+        val updatedBrain = updatedCouncilBrain.copy(
+            step3Calibration = trainerOutcome.updatedCalibration
         )
 
         val formattedTime = formatTimestamp(nowMillis)
@@ -613,7 +853,13 @@ class RaceSessionTracker(
             hitMissStatus = hitMissStatus,
             councilAgreement = councilAgreement,
             councilSummary = councilSummary,
-            memberOutcomes = memberOutcomes
+            memberOutcomes = memberOutcomes,
+            segmentPercentages = revealedSegments,
+            predictedHiddenTracks = effectiveCalibrated.predictedHiddenTracks,
+            hiddenTrackHit = trainerOutcome.hiddenTrackHit,
+            speedSignal = trainerOutcome.speedSignal.name,
+            effectiveSpeedDetails = trainerOutcome.effectiveSpeedDetails,
+            oddsMap = effectiveOdds
         )
 
         lastLoggedSignature = signature
@@ -641,7 +887,11 @@ class RaceSessionTracker(
             consensusInfo = consensusInfo,
             rawOcrDebugText = rawText,
             cleanedOcrDebugText = cleanedText,
-            councilSnapshot = matchingCouncil
+            councilSnapshot = matchingCouncil,
+            trackBarAnalysis = trackBarAnalysis,
+            hiddenTrackPrediction = activeHiddenPred,
+            calibratedPrediction = effectiveCalibrated,
+            oddsByVehicle = effectiveOdds
         )
     }
 
@@ -676,6 +926,12 @@ class RaceSessionTracker(
         currentLineup = emptyList()
         lastPrediction = null
         lastCouncilSnapshot = null
+        lastHiddenPrediction = null
+        lastCalibratedPrediction = null
+        lastTrackBarAnalysis = null
+        lastBettingVisibleSegments = emptyMap()
+        lastRevealedSegments = emptyMap()
+        lastOddsByVehicle = emptyMap()
         lastLoggedSignature = null
         lastLoggedAtMillis = 0L
         nonWinnerFramesSinceLog = 0

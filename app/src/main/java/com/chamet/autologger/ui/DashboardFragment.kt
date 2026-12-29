@@ -4,16 +4,21 @@ import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.annotation.SuppressLint
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.LayoutInflater
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ArrayAdapter
+import android.widget.SeekBar
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.Fragment
@@ -25,6 +30,9 @@ import com.chamet.autologger.R
 import com.chamet.autologger.databinding.FragmentDashboardBinding
 import com.chamet.autologger.domain.model.TrackType
 import com.chamet.autologger.domain.model.VehicleType
+import com.chamet.autologger.ocr.TrackBarAnalyzer
+import com.chamet.autologger.ocr.TrackBarCalibration
+import com.chamet.autologger.ocr.TrackBarSegmentType
 import com.chamet.autologger.service.OverlayCaptureService
 import com.chamet.autologger.service.OverlayStateBus
 import com.google.android.material.snackbar.Snackbar
@@ -40,6 +48,11 @@ class DashboardFragment : Fragment() {
 
     private val app: ChametAutoLoggerApp
         get() = requireActivity().application as ChametAutoLoggerApp
+
+    private val trackBarAnalyzer = TrackBarAnalyzer()
+    private val calibrationStore by lazy { TrackBarAnalyzer.CalibrationStore(requireContext()) }
+    private var calibrationImageUri: Uri? = null
+    private var calibrationStripBitmap: Bitmap? = null
 
     private var isUpdatingSwitches = false
     private var pendingProjectionRequestAfterNotification = false
@@ -83,6 +96,15 @@ class DashboardFragment : Fragment() {
         }
     }
 
+    private val calibrationImageLauncher = registerForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            calibrationImageUri = uri
+            renderCalibrationStripPreview()
+        }
+    }
+
     override fun onCreateView(
         inflater: LayoutInflater,
         container: ViewGroup?,
@@ -95,6 +117,7 @@ class DashboardFragment : Fragment() {
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
         setupControls()
+        setupTrackBarCalibration()
         setupAiSandbox()
         observeOverlayState()
         observeBrainState()
@@ -107,6 +130,9 @@ class DashboardFragment : Fragment() {
     }
 
     override fun onDestroyView() {
+        _binding?.imgTrackBarPreview?.setImageDrawable(null)
+        calibrationStripBitmap?.let { if (!it.isRecycled) it.recycle() }
+        calibrationStripBitmap = null
         _binding = null
         super.onDestroyView()
     }
@@ -403,6 +429,154 @@ class DashboardFragment : Fragment() {
                     )
                 }
             }.trim()
+        }
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun setupTrackBarCalibration() {
+        val ctx = requireContext()
+        val trackLabels = TrackType.entries.map { TrackBarSegmentType.fromTrackType(it).displayName }
+        binding.spinnerCalibrationTrack.adapter =
+            ArrayAdapter(ctx, android.R.layout.simple_spinner_dropdown_item, trackLabels)
+
+        val enabled = calibrationStore.isEnabled()
+        val cal = calibrationStore.load()
+        binding.switchCalibrateTrackBar.isChecked = enabled
+        binding.layoutTrackBarCalibration.visibility = if (enabled) View.VISIBLE else View.GONE
+
+        val topPct = (cal.topYFraction * 100f).toInt().coerceIn(0, 40)
+        val bottomPct = (cal.bottomYFraction * 100f).toInt().coerceIn(topPct + 1, 50)
+        binding.seekCalibrationTopY.progress = topPct
+        binding.seekCalibrationBottomY.progress = bottomPct
+        binding.txtCalibrationTopY.text = "Top Y: $topPct%"
+        binding.txtCalibrationBottomY.text = "Bottom Y: $bottomPct%"
+        updateCalibrationStatusText(cal)
+
+        binding.switchCalibrateTrackBar.setOnCheckedChangeListener { _, isChecked ->
+            calibrationStore.setEnabled(isChecked)
+            binding.layoutTrackBarCalibration.visibility = if (isChecked) View.VISIBLE else View.GONE
+        }
+
+        val boundsListener = object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                if (!fromUser) return
+                var t = binding.seekCalibrationTopY.progress
+                var b = binding.seekCalibrationBottomY.progress
+                if (b <= t) {
+                    if (seekBar === binding.seekCalibrationTopY) {
+                        b = (t + 1).coerceAtMost(binding.seekCalibrationBottomY.max)
+                        binding.seekCalibrationBottomY.progress = b
+                    } else {
+                        t = (b - 1).coerceAtLeast(0)
+                        binding.seekCalibrationTopY.progress = t
+                    }
+                }
+                binding.txtCalibrationTopY.text = "Top Y: $t%"
+                binding.txtCalibrationBottomY.text = "Bottom Y: $b%"
+                calibrationStore.saveBounds(t / 100f, b / 100f)
+            }
+
+            override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
+
+            override fun onStopTrackingTouch(seekBar: SeekBar?) {
+                if (calibrationImageUri != null) {
+                    renderCalibrationStripPreview()
+                }
+            }
+        }
+        binding.seekCalibrationTopY.setOnSeekBarChangeListener(boundsListener)
+        binding.seekCalibrationBottomY.setOnSeekBarChangeListener(boundsListener)
+
+        binding.btnPickCalibrationImage.setOnClickListener {
+            calibrationImageLauncher.launch("image/*")
+        }
+
+        binding.imgTrackBarPreview.setOnTouchListener { v, event ->
+            if (event.action == MotionEvent.ACTION_UP) {
+                val strip = calibrationStripBitmap
+                if (strip != null && !strip.isRecycled && v.width > 0 && v.height > 0) {
+                    val normX = (event.x / v.width.toFloat()).coerceIn(0f, 1f)
+                    val normY = (event.y / v.height.toFloat()).coerceIn(0f, 1f)
+                    val track = TrackType.entries[binding.spinnerCalibrationTrack.selectedItemPosition]
+                    val sig = trackBarAnalyzer.sampleSignatureFromStripBitmap(strip, track, normX, normY)
+                    if (sig != null) {
+                        calibrationStore.saveSignature(sig)
+                        updateCalibrationStatusText(calibrationStore.load(), lastSaved = sig.toDisplayString())
+                    }
+                }
+            }
+            true
+        }
+
+        binding.btnResetCalibration.setOnClickListener {
+            calibrationStore.reset()
+            val resetCal = calibrationStore.load()
+            val rTop = (resetCal.topYFraction * 100f).toInt()
+            val rBottom = (resetCal.bottomYFraction * 100f).toInt()
+            binding.seekCalibrationTopY.progress = rTop
+            binding.seekCalibrationBottomY.progress = rBottom
+            binding.txtCalibrationTopY.text = "Top Y: $rTop%"
+            binding.txtCalibrationBottomY.text = "Bottom Y: $rBottom%"
+            if (calibrationImageUri != null) {
+                renderCalibrationStripPreview()
+            }
+            updateCalibrationStatusText(resetCal, lastSaved = "Calibration reset to defaults.")
+        }
+    }
+
+    private fun renderCalibrationStripPreview() {
+        val uri = calibrationImageUri ?: return
+        val cal = calibrationStore.load()
+        viewLifecycleOwner.lifecycleScope.launch {
+            val cropped = withContext(Dispatchers.IO) {
+                val full = try {
+                    requireContext().contentResolver.openInputStream(uri)?.use { stream ->
+                        BitmapFactory.decodeStream(stream)
+                    }
+                } catch (_: Exception) {
+                    null
+                } ?: return@withContext null
+
+                try {
+                    val left = (full.width * cal.leftXFraction).toInt().coerceIn(0, full.width - 1)
+                    val right = (full.width * cal.rightXFraction).toInt().coerceIn(left + 1, full.width)
+                    val top = (full.height * cal.topYFraction).toInt().coerceIn(0, full.height - 1)
+                    val bottom = (full.height * cal.bottomYFraction).toInt().coerceIn(top + 1, full.height)
+                    Bitmap.createBitmap(full, left, top, right - left, bottom - top)
+                } finally {
+                    if (!full.isRecycled) full.recycle()
+                }
+            }
+
+            if (_binding == null) {
+                cropped?.let { if (!it.isRecycled) it.recycle() }
+                return@launch
+            }
+
+            if (cropped == null) {
+                binding.txtCalibrationStatus.text = "Could not load selected screenshot."
+                return@launch
+            }
+
+            binding.imgTrackBarPreview.setImageDrawable(null)
+            calibrationStripBitmap?.let { if (!it.isRecycled) it.recycle() }
+            calibrationStripBitmap = cropped
+            binding.imgTrackBarPreview.setImageBitmap(cropped)
+            binding.imgTrackBarPreview.visibility = View.VISIBLE
+            updateCalibrationStatusText(cal, lastSaved = "Loaded strip. Tap any track segment to save.")
+        }
+    }
+
+    private fun updateCalibrationStatusText(cal: TrackBarCalibration, lastSaved: String? = null) {
+        val savedList = if (cal.signatures.isEmpty()) {
+            "Saved: none (using built-in HSV + texture profiles)"
+        } else {
+            cal.signatures.values.joinToString("\n") { it.toDisplayString() }
+        }
+        binding.txtCalibrationStatus.text = if (lastSaved != null) {
+            "$lastSaved\n$savedList"
+        } else {
+            "Pick a screenshot and tap a track segment to save its RGB/HSV signature.\n$savedList"
         }
     }
 }

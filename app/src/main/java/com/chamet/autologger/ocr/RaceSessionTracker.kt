@@ -218,7 +218,7 @@ class RaceSessionTracker(
                     statusMessage = if (matchingCouncil != null) {
                         "${matchingCouncil.consensus.consensusBadge} • ${track!!.name}-${slot ?: "?"}"
                     } else {
-                        "6-AI Ready • ${track!!.name}-${slot ?: "?"}"
+                        "11-AI Ready • ${track!!.name}-${slot ?: "?"}"
                     },
                     activeTrack = track,
                     activeSlot = slot,
@@ -384,8 +384,8 @@ class RaceSessionTracker(
     }
 
     /**
-     * Runs all 6 on-device Council models synchronously for a scenario (used by in-app Council tab
-     * or live dashboard sync) and updates the active session's cached snapshot.
+     * Runs all 11 on-device Council models + Stacking Judge synchronously for a scenario (used by
+     * in-app Council tab or live dashboard sync) and updates the active session's cached snapshot.
      */
     fun evaluateAndSetSnapshot(
         trackType: TrackType,
@@ -457,7 +457,7 @@ class RaceSessionTracker(
         return localBaseline.copy(
             predictions = topAdjusted,
             confidenceLabel = consensus.confidenceTier,
-            providerName = "6-AI (${consensus.agreementShortLabel})",
+            providerName = "11-AI (${consensus.agreementShortLabel})",
             providerModel = "${snapshot.totalElapsedMs}ms",
             visionReason = consensus.summaryLine,
             agreementBadge = consensus.consensusBadge

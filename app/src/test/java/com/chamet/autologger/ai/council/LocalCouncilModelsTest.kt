@@ -164,4 +164,123 @@ class LocalCouncilModelsTest {
         )
         assertEquals(VehicleType.MONSTER, potPred.topPick)
     }
+
+    @Test
+    fun `ForestBot learns multi-factor track-slot-car interactions`() {
+        val t0 = 1_700_000_000_000L
+        val lineup = listOf(VehicleType.ORV, VehicleType.CAR, VehicleType.SUV)
+        val history = (1..18).map { i ->
+            RaceRound(
+                id = i.toLong(),
+                timestampMillis = t0 + i * 60_000L,
+                formattedTimestamp = "2026-12-28 16:00:00",
+                trackType = TrackType.DIRT,
+                trackSlot = 2,
+                vehicle1 = VehicleType.ORV,
+                vehicle2 = VehicleType.CAR,
+                vehicle3 = VehicleType.SUV,
+                winner = VehicleType.ORV
+            )
+        }
+        val pred = ForestBotModel.evaluate(buildContext(TrackType.DIRT, 2, lineup, history))
+        assertEquals(VehicleType.ORV, pred.topPick)
+        assertEquals(100.0, pred.probabilities.values.sum(), 0.25)
+        assertTrue(pred.reason.contains("/19 trees"))
+    }
+
+    @Test
+    fun `BoostBot fits gradient boosted decision stumps favoring consistent winner`() {
+        val t0 = 1_700_000_000_000L
+        val lineup = listOf(VehicleType.STOCK, VehicleType.CAR, VehicleType.SPORT)
+        val history = (1..16).map { i ->
+            RaceRound(
+                id = i.toLong(),
+                timestampMillis = t0 + i * 60_000L,
+                formattedTimestamp = "2026-12-28 17:00:00",
+                trackType = TrackType.EXP,
+                trackSlot = 1,
+                vehicle1 = VehicleType.STOCK,
+                vehicle2 = VehicleType.CAR,
+                vehicle3 = VehicleType.SPORT,
+                winner = if (i % 5 == 0) VehicleType.SPORT else VehicleType.STOCK
+            )
+        }
+        val pred = BoostBotModel.evaluate(buildContext(TrackType.EXP, 1, lineup, history))
+        assertEquals(VehicleType.STOCK, pred.topPick)
+        assertEquals(100.0, pred.probabilities.values.sum(), 0.25)
+        assertTrue(pred.reason.contains("stumps"))
+    }
+
+    @Test
+    fun `ThompsonBot discounted Beta-Binomial bandit adapts to winner and stays deterministic`() {
+        val t0 = 1_700_000_000_000L
+        val lineup = listOf(VehicleType.ATV, VehicleType.MONSTER, VehicleType.CAR)
+        val history = (1..15).map { i ->
+            RaceRound(
+                id = i.toLong(),
+                timestampMillis = t0 + i * 60_000L,
+                formattedTimestamp = "2026-12-28 18:00:00",
+                trackType = TrackType.BUMPY,
+                trackSlot = 3,
+                vehicle1 = VehicleType.ATV,
+                vehicle2 = VehicleType.MONSTER,
+                vehicle3 = VehicleType.CAR,
+                winner = VehicleType.MONSTER
+            )
+        }
+        val ctx = buildContext(TrackType.BUMPY, 3, lineup, history)
+        val pred1 = ThompsonBotModel.evaluate(ctx)
+        val pred2 = ThompsonBotModel.evaluate(ctx)
+        assertEquals(VehicleType.MONSTER, pred1.topPick)
+        assertEquals(pred1.probabilities, pred2.probabilities)
+        assertEquals(100.0, pred1.probabilities.values.sum(), 0.25)
+    }
+
+    @Test
+    fun `PlackettBot estimates higher latent strength for dominant multi-way winner`() {
+        val t0 = 1_700_000_000_000L
+        val history = (1..18).map { i ->
+            RaceRound(
+                id = i.toLong(),
+                timestampMillis = t0 + i * 60_000L,
+                formattedTimestamp = "2026-12-28 19:00:00",
+                trackType = TrackType.HIGH,
+                trackSlot = (i % 3) + 1,
+                vehicle1 = VehicleType.SUPER,
+                vehicle2 = VehicleType.MOTOR,
+                vehicle3 = VehicleType.CAR,
+                winner = VehicleType.SUPER
+            )
+        }
+        val pred = PlackettBotModel.evaluate(
+            buildContext(TrackType.HIGH, 1, listOf(VehicleType.CAR, VehicleType.MOTOR, VehicleType.SUPER), history)
+        )
+        assertEquals(VehicleType.SUPER, pred.topPick)
+        assertTrue(pred.probabilities[VehicleType.SUPER]!! > 50.0)
+        assertEquals(100.0, pred.probabilities.values.sum(), 0.25)
+    }
+
+    @Test
+    fun `MarkovBot detects alternating sequence transition patterns`() {
+        val t0 = 1_700_000_000_000L
+        val lineup = listOf(VehicleType.ORV, VehicleType.ATV, VehicleType.SUV)
+        // Strict alternation: ORV -> ATV -> ORV -> ATV ... ending with ORV, so next should be ATV
+        val history = (0 until 15).map { i ->
+            RaceRound(
+                id = (i + 1).toLong(),
+                timestampMillis = t0 + i * 60_000L,
+                formattedTimestamp = "2026-12-28 20:00:00",
+                trackType = TrackType.DESS,
+                trackSlot = 1,
+                vehicle1 = VehicleType.ORV,
+                vehicle2 = VehicleType.ATV,
+                vehicle3 = VehicleType.SUV,
+                winner = if (i % 2 == 0) VehicleType.ORV else VehicleType.ATV
+            )
+        }
+        val pred = MarkovBotModel.evaluate(buildContext(TrackType.DESS, 1, lineup, history))
+        assertEquals(VehicleType.ATV, pred.topPick)
+        assertEquals(100.0, pred.probabilities.values.sum(), 0.25)
+        assertTrue(pred.reason.contains("After ORV"))
+    }
 }

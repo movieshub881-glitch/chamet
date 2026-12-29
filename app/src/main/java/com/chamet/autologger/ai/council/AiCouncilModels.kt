@@ -14,7 +14,7 @@ enum class LocalAiModelId(
         id = "PATTERN_BOT",
         displayName = "PatternBot",
         shortCode = "P",
-        specialty = "Exact Historical Recall"
+        specialty = "Exact & Trio Recall"
     ),
     ADAPT_BOT(
         id = "ADAPT_BOT",
@@ -26,13 +26,13 @@ enum class LocalAiModelId(
         id = "ELO_BOT",
         displayName = "EloBot",
         shortCode = "E",
-        specialty = "Head-to-Head & Track Elo"
+        specialty = "Global & Track Elo"
     ),
     TREND_BOT(
         id = "TREND_BOT",
         displayName = "TrendBot",
         shortCode = "T",
-        specialty = "Recent Momentum & Streaks"
+        specialty = "Recent Decay Momentum"
     ),
     BAYES_BOT(
         id = "BAYES_BOT",
@@ -44,7 +44,37 @@ enum class LocalAiModelId(
         id = "PHYSICS_BOT",
         displayName = "PhysicsBot",
         shortCode = "Ph",
-        specialty = "Terrain Affinity & Slot Bias"
+        specialty = "Terrain & Slot Bias"
+    ),
+    FOREST_BOT(
+        id = "FOREST_BOT",
+        displayName = "ForestBot",
+        shortCode = "F",
+        specialty = "Random Forest (19 Trees)"
+    ),
+    BOOST_BOT(
+        id = "BOOST_BOT",
+        displayName = "BoostBot",
+        shortCode = "Gb",
+        specialty = "Boosted Stumps (LogitBoost)"
+    ),
+    THOMPSON_BOT(
+        id = "THOMPSON_BOT",
+        displayName = "ThompsonBot",
+        shortCode = "Th",
+        specialty = "Beta-Binomial Bandit"
+    ),
+    PLACKETT_BOT(
+        id = "PLACKETT_BOT",
+        displayName = "PlackettBot",
+        shortCode = "PL",
+        specialty = "Plackett-Luce Latent"
+    ),
+    MARKOV_BOT(
+        id = "MARKOV_BOT",
+        displayName = "MarkovBot",
+        shortCode = "M",
+        specialty = "Order-1/2 Transitions"
     );
 
     companion object {
@@ -67,8 +97,10 @@ data class LocalModelPrediction(
     val computeTimeMs: Long = 0L,
     val trustWeightApplied: Double = 1.0,
     val historicalAccuracyPercent: Double? = null,
+    val recentAccuracyPercent: Double? = null,
     val historicalEvaluated: Int = 0,
     val historicalCorrect: Int = 0,
+    val recentEvaluated: Int = 0,
     val currentStreak: Int = 0
 )
 
@@ -85,7 +117,9 @@ data class CouncilConsensusResult(
     val agreementShortLabel: String,
     val confidenceTier: String,
     val consensusBadge: String,
-    val summaryLine: String
+    val summaryLine: String,
+    val stackingJudgeNote: String = "",
+    val modelWeightsUsed: Map<LocalAiModelId, Double> = emptyMap()
 )
 
 data class CouncilAnalysisSnapshot(

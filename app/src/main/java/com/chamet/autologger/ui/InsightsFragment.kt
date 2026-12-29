@@ -124,7 +124,7 @@ class InsightsFragment : Fragment() {
             String.format(Locale.US, "%s %.1f%%", it.label, it.weightPercent)
         }
 
-        // Render 6-Model Local AI Leaderboard (#1..#6 ranked by live Accuracy %)
+        // Render 11-Model Local AI Leaderboard (#1..#11 ranked by live Accuracy %)
         val leader = leaderboard.firstOrNull { it.hasData }
         binding.txtInsightBestProvider.text = if (leader != null) {
             String.format(
@@ -137,7 +137,7 @@ class InsightsFragment : Fragment() {
                 leader.metaWeight
             )
         } else {
-            "Ranks PatternBot, AdaptBot, EloBot, TrendBot, BayesBot & PhysicsBot by live accuracy %."
+            "Ranks all 11 local models (#1–#11) + Stacking Judge weights by live accuracy %."
         }
 
         val inflater = LayoutInflater.from(ctx)

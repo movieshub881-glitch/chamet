@@ -436,8 +436,11 @@ object RaceLogImporter {
         if (lower.startsWith("total rounds:") ||
             lower.startsWith("learned weights:") ||
             lower.startsWith("council accuracy:") ||
+            lower.startsWith("11-ai accuracy:") ||
+            lower.startsWith("11-model accuracy:") ||
             lower.startsWith("6-ai accuracy:") ||
             lower.startsWith("6-ai model accuracy:") ||
+            lower.startsWith("stacking judge:") ||
             lower.startsWith("chamet auto logger") ||
             lower.startsWith("ai pick:") ||
             lower.startsWith("final consensus:") ||

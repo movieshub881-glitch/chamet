@@ -113,6 +113,12 @@ class OverlayCaptureService : LifecycleService() {
     private var txtCouncilBadgeT: TextView? = null
     private var txtCouncilBadgeB: TextView? = null
     private var txtCouncilBadgePh: TextView? = null
+    private var txtCouncilBadgeF: TextView? = null
+    private var txtCouncilBadgeGb: TextView? = null
+    private var txtCouncilBadgeTh: TextView? = null
+    private var txtCouncilBadgePL: TextView? = null
+    private var txtCouncilBadgeM: TextView? = null
+    private var txtCouncilJudgeTag: TextView? = null
     private var txtCouncilPeekToggle: TextView? = null
     private var councilPeekContainer: View? = null
     private var txtCouncilPeekP: TextView? = null
@@ -121,6 +127,11 @@ class OverlayCaptureService : LifecycleService() {
     private var txtCouncilPeekT: TextView? = null
     private var txtCouncilPeekB: TextView? = null
     private var txtCouncilPeekPh: TextView? = null
+    private var txtCouncilPeekF: TextView? = null
+    private var txtCouncilPeekGb: TextView? = null
+    private var txtCouncilPeekTh: TextView? = null
+    private var txtCouncilPeekPL: TextView? = null
+    private var txtCouncilPeekM: TextView? = null
     private var txtVisionReason: TextView? = null
     private var txtPredEmpty: TextView? = null
     private var predRow1: View? = null
@@ -160,9 +171,9 @@ class OverlayCaptureService : LifecycleService() {
             it.copy(
                 isServiceRunning = true,
                 isDebugOcrEnabled = app.preferences.debugOcrOverlayEnabled,
-                statusMessage = "6-AI Offline Overlay active",
-                activeProviderBadge = "6-AI Council",
-                activeModelId = "Offline"
+                statusMessage = "11-AI Stacking Judge active",
+                activeProviderBadge = "11-AI Council",
+                activeModelId = "Stacking Judge"
             )
         }
 
@@ -799,8 +810,8 @@ class OverlayCaptureService : LifecycleService() {
 
     private fun applySessionUpdate(update: SessionFrameUpdate, timeStr: String) {
         OverlayStateBus.update { prev ->
-            val resolvedProvider = update.prediction?.providerName ?: "6-AI Council"
-            val resolvedModel = update.prediction?.providerModel?.takeIf { it.isNotBlank() } ?: "Offline"
+            val resolvedProvider = update.prediction?.providerName ?: "11-AI Council"
+            val resolvedModel = update.prediction?.providerModel?.takeIf { it.isNotBlank() } ?: "Stacking Judge"
             val nextCouncil = when {
                 update.councilSnapshot != null -> update.councilSnapshot
                 update.status == FrameStatus.PENDING_CONSENSUS -> null
@@ -899,6 +910,12 @@ class OverlayCaptureService : LifecycleService() {
         txtCouncilBadgeT = view.findViewById(R.id.txtCouncilBadgeT)
         txtCouncilBadgeB = view.findViewById(R.id.txtCouncilBadgeB)
         txtCouncilBadgePh = view.findViewById(R.id.txtCouncilBadgePh)
+        txtCouncilBadgeF = view.findViewById(R.id.txtCouncilBadgeF)
+        txtCouncilBadgeGb = view.findViewById(R.id.txtCouncilBadgeGb)
+        txtCouncilBadgeTh = view.findViewById(R.id.txtCouncilBadgeTh)
+        txtCouncilBadgePL = view.findViewById(R.id.txtCouncilBadgePL)
+        txtCouncilBadgeM = view.findViewById(R.id.txtCouncilBadgeM)
+        txtCouncilJudgeTag = view.findViewById(R.id.txtCouncilJudgeTag)
         txtCouncilPeekToggle = view.findViewById(R.id.txtCouncilPeekToggle)
         councilPeekContainer = view.findViewById(R.id.councilPeekContainer)
         txtCouncilPeekP = view.findViewById(R.id.txtCouncilPeekP)
@@ -907,6 +924,11 @@ class OverlayCaptureService : LifecycleService() {
         txtCouncilPeekT = view.findViewById(R.id.txtCouncilPeekT)
         txtCouncilPeekB = view.findViewById(R.id.txtCouncilPeekB)
         txtCouncilPeekPh = view.findViewById(R.id.txtCouncilPeekPh)
+        txtCouncilPeekF = view.findViewById(R.id.txtCouncilPeekF)
+        txtCouncilPeekGb = view.findViewById(R.id.txtCouncilPeekGb)
+        txtCouncilPeekTh = view.findViewById(R.id.txtCouncilPeekTh)
+        txtCouncilPeekPL = view.findViewById(R.id.txtCouncilPeekPL)
+        txtCouncilPeekM = view.findViewById(R.id.txtCouncilPeekM)
         txtVisionReason = view.findViewById(R.id.txtOverlayVisionReason)
         txtPredEmpty = view.findViewById(R.id.txtPredictionEmpty)
 
@@ -1405,7 +1427,12 @@ class OverlayCaptureService : LifecycleService() {
             LocalAiModelId.ELO_BOT to txtCouncilBadgeE,
             LocalAiModelId.TREND_BOT to txtCouncilBadgeT,
             LocalAiModelId.BAYES_BOT to txtCouncilBadgeB,
-            LocalAiModelId.PHYSICS_BOT to txtCouncilBadgePh
+            LocalAiModelId.PHYSICS_BOT to txtCouncilBadgePh,
+            LocalAiModelId.FOREST_BOT to txtCouncilBadgeF,
+            LocalAiModelId.BOOST_BOT to txtCouncilBadgeGb,
+            LocalAiModelId.THOMPSON_BOT to txtCouncilBadgeTh,
+            LocalAiModelId.PLACKETT_BOT to txtCouncilBadgePL,
+            LocalAiModelId.MARKOV_BOT to txtCouncilBadgeM
         )
 
         for ((modelId, badgeView) in badgeSlots) {
@@ -1425,10 +1452,14 @@ class OverlayCaptureService : LifecycleService() {
 
         val toggleLabel = when {
             isCouncilPeekExpanded -> "▴ Hide"
-            snapshot != null -> "▾ Peek (${snapshot.consensus.agreementShortLabel})"
-            else -> "▾ Peek 6-AI"
+            snapshot != null -> "▾ (${snapshot.consensus.agreementShortLabel})"
+            else -> "▾ 11-AI"
         }
         setTextIfChanged(txtCouncilPeekToggle, toggleLabel)
+
+        val judgeLabel = snapshot?.consensus?.stackingJudgeNote?.takeIf { it.isNotBlank() }
+            ?: "Stacking Judge"
+        setTextIfChanged(txtCouncilJudgeTag, judgeLabel)
 
         setVisibilityIfChanged(
             councilPeekContainer,
@@ -1442,7 +1473,12 @@ class OverlayCaptureService : LifecycleService() {
             LocalAiModelId.ELO_BOT to txtCouncilPeekE,
             LocalAiModelId.TREND_BOT to txtCouncilPeekT,
             LocalAiModelId.BAYES_BOT to txtCouncilPeekB,
-            LocalAiModelId.PHYSICS_BOT to txtCouncilPeekPh
+            LocalAiModelId.PHYSICS_BOT to txtCouncilPeekPh,
+            LocalAiModelId.FOREST_BOT to txtCouncilPeekF,
+            LocalAiModelId.BOOST_BOT to txtCouncilPeekGb,
+            LocalAiModelId.THOMPSON_BOT to txtCouncilPeekTh,
+            LocalAiModelId.PLACKETT_BOT to txtCouncilPeekPL,
+            LocalAiModelId.MARKOV_BOT to txtCouncilPeekM
         )
 
         for ((modelId, peekView) in peekRows) {

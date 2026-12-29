@@ -147,15 +147,16 @@ class AiCouncilFragment : Fragment() {
         val lineup = listOf(car1, car2, car3).distinct()
         if (lineup.size < 3) {
             binding.txtCouncilSummaryVerdict.text =
-                "Select 3 distinct vehicles above to run the 6-Model Local AI Council."
+                "Select 3 distinct vehicles above to run the 11-Model Local AI Council + Stacking Judge."
             return
         }
 
         evalJob?.cancel()
         evalJob = viewLifecycleOwner.lifecycleScope.launch {
-            val snapshot = withContext(Dispatchers.IO) {
-                val history = app.repository.getAllRoundsOnce()
-                val brain = app.repository.getAiBrainStateOnce()
+            val (history, brain) = withContext(Dispatchers.IO) {
+                app.repository.getAllRoundsOnce() to app.repository.getAiBrainStateOnce()
+            }
+            val snapshot = withContext(Dispatchers.Default) {
                 CouncilConsensusEngine.evaluateCouncil(
                     trackType = track,
                     trackSlot = slot,
@@ -195,10 +196,11 @@ class AiCouncilFragment : Fragment() {
             winPct
         )
         val sourceLabel = if (isLiveOverlay) "Live Overlay" else "Manual Run"
+        val judgeSuffix = consensus.stackingJudgeNote.takeIf { it.isNotBlank() }?.let { " • $it" }.orEmpty()
         binding.txtCouncilRaceContext.text =
             "$sourceLabel • ${snapshot.trackType.name} Slot ${snapshot.trackSlot} • ${
                 snapshot.lineup.joinToString(", ") { it.name }
-            }"
+            }$judgeSuffix"
 
         binding.txtCouncilAgreementBadge.text = consensus.consensusBadge
         val badgeColorRes = when (consensus.confidenceTier) {
@@ -247,7 +249,7 @@ class AiCouncilFragment : Fragment() {
         binding.councilCardsContainer.removeAllViews()
         val inflater = LayoutInflater.from(ctx)
 
-        binding.txtCouncilSeatsSummary.text = "${models.size}/6 Active • ${totalElapsedMs}ms total"
+        binding.txtCouncilSeatsSummary.text = "${models.size}/${models.size} Active • ${totalElapsedMs}ms total"
 
         for (model in models) {
             val card = ItemCouncilAiCardBinding.inflate(inflater, binding.councilCardsContainer, false)
@@ -287,12 +289,14 @@ class AiCouncilFragment : Fragment() {
             card.txtMemberTopPick.setTextColor(ContextCompat.getColor(ctx, R.color.accent_cyan))
 
             card.txtMemberAccuracyPill.text = if (model.historicalEvaluated > 0 && model.historicalAccuracyPercent != null) {
+                val streakTag = if (model.currentStreak > 0) " • ${model.currentStreak}W" else ""
                 String.format(
                     Locale.US,
-                    "Acc %.0f%% (%d/%d) • %.2fx",
+                    "Acc %.0f%% (%d/%d)%s • %.2fx",
                     model.historicalAccuracyPercent,
                     model.historicalCorrect,
                     model.historicalEvaluated,
+                    streakTag,
                     model.trustWeightApplied
                 )
             } else {

@@ -9,6 +9,8 @@ import com.chamet.autologger.domain.model.RaceRound
 import com.chamet.autologger.domain.model.TrackType
 import com.chamet.autologger.domain.model.VehicleType
 import java.util.Locale
+import kotlin.math.exp
+import kotlin.math.ln
 import kotlin.math.pow
 
 object CouncilConsensusEngine {
@@ -16,6 +18,8 @@ object CouncilConsensusEngine {
     private const val RECENT_ACCURACY_WINDOW = 30
     private const val ACCURACY_PRIOR_SAMPLES = 3.0
     private const val ACCURACY_PRIOR_MEAN = 0.36
+    private const val LOG_POOL_MIN_PROB = 0.03
+    private const val LOG_POOL_TEMP = 0.92
 
     val MODEL_ENGINES: List<LocalRaceAiModel> = listOf(
         PatternBotModel,
@@ -23,7 +27,12 @@ object CouncilConsensusEngine {
         EloBotModel,
         TrendBotModel,
         BayesBotModel,
-        PhysicsBotModel
+        PhysicsBotModel,
+        ForestBotModel,
+        BoostBotModel,
+        ThompsonBotModel,
+        PlackettBotModel,
+        MarkovBotModel
     )
 
     val COUNCIL_MODEL_ORDER: List<LocalAiModelId> = LocalAiModelId.entries
@@ -69,7 +78,8 @@ object CouncilConsensusEngine {
 
         val resolvedAccMap = accuracyMap ?: computePerModelAccuracy(chronologicalHistory, brainState)
 
-        val rawPredictions = MODEL_ENGINES.map { engine ->
+        // First pass: run all 11 on-device models
+        val basePredictions = MODEL_ENGINES.map { engine ->
             val modelStartNs = System.nanoTime()
             val pred = engine.evaluate(context)
             val elapsedMs = ((System.nanoTime() - modelStartNs) / 1_000_000L).coerceAtLeast(0L)
@@ -78,19 +88,37 @@ object CouncilConsensusEngine {
                 computeTimeMs = elapsedMs,
                 trustWeightApplied = stat?.metaWeight ?: 1.0,
                 historicalAccuracyPercent = if (stat?.hasData == true) stat.accuracyPercent else null,
+                recentAccuracyPercent = if (stat?.hasData == true) stat.recentAccuracyPercent else null,
                 historicalEvaluated = stat?.evaluatedCount ?: 0,
                 historicalCorrect = stat?.correctCount ?: 0,
+                recentEvaluated = stat?.recentEvaluatedCount ?: 0,
                 currentStreak = stat?.currentStreak ?: 0
             )
+        }
+
+        // Compute Stacking Judge context-aware + meta-logistic weights
+        val contextWeights = computeStackingJudgeWeights(
+            trackType = trackType,
+            trackSlot = safeSlot,
+            candidates = candidates,
+            history = chronologicalHistory,
+            predictions = basePredictions,
+            accuracyMap = resolvedAccMap
+        )
+
+        // Annotate each model prediction with the effective Stacking Judge weight applied
+        val finalPredictions = basePredictions.map { pred ->
+            pred.copy(trustWeightApplied = contextWeights.effectiveWeights[pred.modelId] ?: pred.trustWeightApplied)
         }
 
         val consensus = aggregateConsensus(
             trackType = trackType,
             trackSlot = safeSlot,
             candidates = candidates,
-            predictions = rawPredictions,
+            predictions = finalPredictions,
             adaptBaseline = adaptBaseline,
-            accuracyMap = resolvedAccMap
+            accuracyMap = resolvedAccMap,
+            stackingWeights = contextWeights
         )
 
         val totalElapsedMs = ((System.nanoTime() - totalStartNs) / 1_000_000L).coerceAtLeast(1L)
@@ -100,7 +128,7 @@ object CouncilConsensusEngine {
             trackType = trackType,
             trackSlot = safeSlot,
             lineup = candidates,
-            models = rawPredictions,
+            models = finalPredictions,
             consensus = consensus,
             adaptBaseline = adaptBaseline,
             totalElapsedMs = totalElapsedMs,
@@ -201,7 +229,8 @@ object CouncilConsensusEngine {
                 totalEval = b.totalEval,
                 totalHit = b.totalHit,
                 recentEval = recentEval,
-                recentHit = recentHitsCount
+                recentHit = recentHitsCount,
+                streak = b.streak
             )
             ModelAccuracyStat(
                 modelId = modelId,
@@ -243,14 +272,14 @@ object CouncilConsensusEngine {
             actualWinner = actualWinner
         )
 
-        // Track overall Council Consensus accuracy cleanly alongside AdaptBot weights
+        // Track overall Stacking Judge Consensus accuracy alongside AdaptBot weights
         val consensusCorrect = snapshot.consensus.finalPick == actualWinner
         val nextConsensusEvaluated = currentBrain.evaluatedCount + 1
         val nextConsensusCorrect = currentBrain.correctCount + if (consensusCorrect) 1 else 0
         val nextConsensusStreak = if (consensusCorrect) currentBrain.currentStreak + 1 else 0
         val nextConsensusBestStreak = maxOf(currentBrain.bestStreak, nextConsensusStreak)
 
-        // Update all 6 individual model accuracy counters
+        // Update all 11 individual model accuracy counters
         val updatedModelStats = currentBrain.modelStats.toMutableMap()
         for (modelPred in snapshot.models) {
             val prev = updatedModelStats[modelPred.modelId.id] ?: LocalModelAccuracyState()
@@ -308,7 +337,8 @@ object CouncilConsensusEngine {
         totalEval: Int,
         totalHit: Int,
         recentEval: Int,
-        recentHit: Int
+        recentHit: Int,
+        streak: Int = 0
     ): Double {
         if (totalEval <= 0) return 1.0
         val overallSmoothed = (totalHit + ACCURACY_PRIOR_SAMPLES * ACCURACY_PRIOR_MEAN) /
@@ -320,9 +350,124 @@ object CouncilConsensusEngine {
         } else {
             overallSmoothed
         }
-        return (effectiveRate / ACCURACY_PRIOR_MEAN)
-            .pow(1.65)
-            .coerceIn(0.40, 2.75)
+        val streakBonus = (streak.coerceAtMost(5) * 0.025)
+        return ((effectiveRate / ACCURACY_PRIOR_MEAN).pow(1.65) + streakBonus)
+            .coerceIn(0.35, 2.85)
+    }
+
+    private data class StackingWeightResult(
+        val effectiveWeights: Map<LocalAiModelId, Double>,
+        val contextNote: String
+    )
+
+    /**
+     * Stacking Judge dynamic weight allocator:
+     * Combines each model's live accuracy trust (overall + recent 30 rounds + streak),
+     * online logistic skill adjustment from historical memberOutcomes, and context boosts
+     * (exact-match recall, sparse-data bandit/Bayes boost, rich-data tree/PL boost).
+     */
+    private fun computeStackingJudgeWeights(
+        trackType: TrackType,
+        trackSlot: Int,
+        candidates: List<VehicleType>,
+        history: List<RaceRound>,
+        predictions: List<LocalModelPrediction>,
+        accuracyMap: Map<LocalAiModelId, ModelAccuracyStat>
+    ): StackingWeightResult {
+        val candidateSet = candidates.toSet()
+        var exactOrdered = 0
+        var exactUnordered = 0
+        for (r in history) {
+            if (r.trackType == trackType && r.trackSlot == trackSlot) {
+                if (r.lineup == candidates) exactOrdered++
+                else if (r.lineup.toSet() == candidateSet) exactUnordered++
+            }
+        }
+        val nHist = history.size
+        val isSparse = nHist < 12
+        val isVerySparse = nHist < 6
+        val isRich = nHist >= 20
+        val hasExactMatch = exactOrdered >= 1 || exactUnordered >= 2
+
+        val logisticSkill = computeOnlineLogisticSkillBoosts(history)
+
+        val notes = mutableListOf<String>()
+        if (hasExactMatch) notes.add("Exact boost: P")
+        if (isSparse) notes.add("Sparse boost: Th/B/Ph")
+        else if (isRich) notes.add("Rich data: F/Gb/PL")
+
+        val weights = LinkedHashMap<LocalAiModelId, Double>(predictions.size)
+        for (pred in predictions) {
+            val id = pred.modelId
+            val baseTrust = accuracyMap[id]?.metaWeight ?: pred.trustWeightApplied
+            val skillMult = logisticSkill[id] ?: 1.0
+            val confFactor = when (pred.confidenceTier) {
+                "HIGH" -> 1.12
+                "MEDIUM" -> 1.00
+                else -> 0.88
+            }
+
+            var contextMult = 1.0
+            if (hasExactMatch && id == LocalAiModelId.PATTERN_BOT) {
+                contextMult *= if (exactOrdered >= 3) 1.55 else 1.32
+            }
+            if (isSparse) {
+                when (id) {
+                    LocalAiModelId.THOMPSON_BOT, LocalAiModelId.BAYES_BOT -> contextMult *= 1.30
+                    LocalAiModelId.PHYSICS_BOT -> contextMult *= 1.25
+                    LocalAiModelId.FOREST_BOT, LocalAiModelId.BOOST_BOT, LocalAiModelId.MARKOV_BOT -> {
+                        if (isVerySparse) contextMult *= 0.72
+                    }
+                    else -> {}
+                }
+            } else if (isRich) {
+                when (id) {
+                    LocalAiModelId.FOREST_BOT, LocalAiModelId.BOOST_BOT, LocalAiModelId.PLACKETT_BOT ->
+                        contextMult *= 1.12
+                    else -> {}
+                }
+            }
+            if (id == LocalAiModelId.MARKOV_BOT && pred.confidenceTier == "HIGH") {
+                contextMult *= 1.15
+            }
+
+            weights[id] = (baseTrust * skillMult * confFactor * contextMult).coerceIn(0.25, 3.80)
+        }
+
+        val note = if (notes.isEmpty()) "Balanced meta-logistic stack" else notes.joinToString(" • ")
+        return StackingWeightResult(effectiveWeights = weights, contextNote = note)
+    }
+
+    /**
+     * Gentle online logistic skill weight from rounds carrying per-model outcomes:
+     * rewards models whose high-confidence picks actually matched the winner (Brier/log-loss aligned).
+     */
+    private fun computeOnlineLogisticSkillBoosts(history: List<RaceRound>): Map<LocalAiModelId, Double> {
+        val recent = history.takeLast(60)
+        val sumScore = LinkedHashMap<LocalAiModelId, Double>()
+        val count = LinkedHashMap<LocalAiModelId, Int>()
+
+        for (r in recent) {
+            if (r.memberOutcomes.isEmpty()) continue
+            for (o in r.memberOutcomes) {
+                val id = resolveOutcomeModelId(o.providerId) ?: continue
+                if (o.hitMissStatus != "HIT" && o.hitMissStatus != "MISS") continue
+                val p = (o.pickedPercent / 100.0).coerceIn(0.15, 0.95)
+                val reward = if (o.hitMissStatus == "HIT") p - 0.35 else -(p * 0.55)
+                sumScore[id] = (sumScore[id] ?: 0.0) + reward
+                count[id] = (count[id] ?: 0) + 1
+            }
+        }
+
+        return COUNCIL_MODEL_ORDER.associateWith { id ->
+            val n = count[id] ?: 0
+            if (n < 3) {
+                1.0
+            } else {
+                val avgReward = (sumScore[id] ?: 0.0) / (n + 2.0)
+                exp(avgReward * 0.85).coerceIn(0.75, 1.38)
+            }
+        }
     }
 
     private fun aggregateConsensus(
@@ -331,27 +476,33 @@ object CouncilConsensusEngine {
         candidates: List<VehicleType>,
         predictions: List<LocalModelPrediction>,
         adaptBaseline: AiPredictionResult,
-        accuracyMap: Map<LocalAiModelId, ModelAccuracyStat>
+        accuracyMap: Map<LocalAiModelId, ModelAccuracyStat>,
+        stackingWeights: StackingWeightResult
     ): CouncilConsensusResult {
-        val weightedSumByCar = candidates.associateWithTo(LinkedHashMap()) { 0.0 }
+        // Meta-Logistic Combiner: weighted log-odds pooling + softmax normalization
+        val logSumByCar = candidates.associateWithTo(LinkedHashMap()) { 0.0 }
+        var totalWeight = 0.0
 
         for (modelPred in predictions) {
-            val baseTrust = accuracyMap[modelPred.modelId]?.metaWeight ?: modelPred.trustWeightApplied
-            val confFactor = when (modelPred.confidenceTier) {
-                "HIGH" -> 1.12
-                "MEDIUM" -> 1.00
-                else -> 0.88
-            }
-            val weight = (baseTrust * confFactor).coerceAtLeast(0.1)
+            val w = (stackingWeights.effectiveWeights[modelPred.modelId] ?: 1.0).coerceAtLeast(0.1)
+            totalWeight += w
             for (car in candidates) {
-                val p = (modelPred.probabilities[car] ?: (100.0 / candidates.size)).coerceAtLeast(0.0)
-                weightedSumByCar[car] = (weightedSumByCar[car] ?: 0.0) + weight * p
+                val p = ((modelPred.probabilities[car] ?: (100.0 / candidates.size)) / 100.0)
+                    .coerceIn(LOG_POOL_MIN_PROB, 0.97)
+                logSumByCar[car] = (logSumByCar[car] ?: 0.0) + w * ln(p)
             }
+        }
+
+        val invW = if (totalWeight > 1e-9) 1.0 / totalWeight else 1.0
+        val avgLogByCar = candidates.associateWith { (logSumByCar[it] ?: 0.0) * invW }
+        val maxLog = avgLogByCar.values.maxOrNull() ?: 0.0
+        val pooledRaw = candidates.map { car ->
+            exp(((avgLogByCar[car] ?: maxLog) - maxLog) / LOG_POOL_TEMP)
         }
 
         val blendedProbabilities = CouncilProbabilityUtil.normalizeTo100(
             cars = candidates,
-            rawValues = candidates.map { weightedSumByCar[it] ?: 0.0 }
+            rawValues = pooledRaw
         )
 
         val candidateOrder = candidates.withIndex().associate { it.value to it.index }
@@ -367,27 +518,30 @@ object CouncilConsensusEngine {
         val agreeMembers = predictions.filter { it.topPick == finalPick }
         val agreeCount = agreeMembers.size
         val totalModels = predictions.size
+        val majorityThreshold = (totalModels / 2) + 1 // 6 for 11 models
 
         val agreementShortLabel = "$agreeCount/$totalModels"
-        val agreementRatioLabel = if (agreeCount >= 4) {
+        val agreementRatioLabel = if (agreeCount >= majorityThreshold) {
             "$agreeCount/$totalModels Agree"
         } else {
             "$agreeCount/$totalModels Split"
         }
 
         val confidenceTier = when {
-            agreeCount >= 5 -> "HIGH"
-            agreeCount == 4 -> "MEDIUM"
-            probMargin >= 15.0 && adaptBaseline.confidenceLabel == "HIGH" -> "MEDIUM"
+            agreeCount >= 8 -> "HIGH"
+            agreeCount >= 7 && probMargin >= 14.0 -> "HIGH"
+            agreeCount >= majorityThreshold -> "MEDIUM"
+            probMargin >= 16.0 && adaptBaseline.confidenceLabel == "HIGH" -> "MEDIUM"
             else -> "LOW"
         }
 
         val consensusBadge = when {
             agreeCount == totalModels -> "$totalModels/$totalModels Agree • HIGH"
-            agreeCount >= 5 -> "$agreeCount/$totalModels Agree • HIGH"
-            agreeCount == 4 -> "$agreeCount/$totalModels Agree • MEDIUM"
+            agreeCount >= 8 -> "$agreeCount/$totalModels Agree • HIGH"
+            agreeCount >= 7 && confidenceTier == "HIGH" -> "$agreeCount/$totalModels Agree • HIGH"
+            agreeCount >= majorityThreshold -> "$agreeCount/$totalModels Agree • MEDIUM"
             confidenceTier == "MEDIUM" -> "$agreeCount/$totalModels Split • MEDIUM"
-            else -> "Split Vote • LOW"
+            else -> "$agreeCount/$totalModels Split • LOW"
         }
 
         val summaryLine = buildSummaryLine(
@@ -398,7 +552,8 @@ object CouncilConsensusEngine {
             trackType = trackType,
             trackSlot = trackSlot,
             adaptBaseline = adaptBaseline,
-            accuracyMap = accuracyMap
+            accuracyMap = accuracyMap,
+            stackingWeights = stackingWeights
         )
 
         return CouncilConsensusResult(
@@ -414,7 +569,9 @@ object CouncilConsensusEngine {
             agreementShortLabel = agreementShortLabel,
             confidenceTier = confidenceTier,
             consensusBadge = consensusBadge,
-            summaryLine = summaryLine
+            summaryLine = summaryLine,
+            stackingJudgeNote = stackingWeights.contextNote,
+            modelWeightsUsed = stackingWeights.effectiveWeights
         )
     }
 
@@ -426,18 +583,25 @@ object CouncilConsensusEngine {
         trackType: TrackType,
         trackSlot: Int,
         adaptBaseline: AiPredictionResult,
-        accuracyMap: Map<LocalAiModelId, ModelAccuracyStat>
+        accuracyMap: Map<LocalAiModelId, ModelAccuracyStat>,
+        stackingWeights: StackingWeightResult
     ): String {
-        val agreeCodes = agreeMembers.map { it.modelId.shortCode }
+        val topCodes = agreeMembers
+            .sortedByDescending { stackingWeights.effectiveWeights[it.modelId] ?: 1.0 }
+            .take(5)
+            .map { it.modelId.shortCode }
+        val extra = (agreeMembers.size - topCodes.size).coerceAtLeast(0)
+        val codesText = if (extra > 0) "${topCodes.joinToString(",")}+$extra" else topCodes.joinToString(",")
+
         val agreementClause = when {
-            agreeMembers.size == totalModels -> "All 6 agree (${agreeCodes.joinToString(",")})"
-            agreeMembers.size >= 4 -> "Agreed by ${agreeMembers.size}/$totalModels (${agreeCodes.joinToString(",")})"
-            agreeMembers.isNotEmpty() -> "Split vote ${agreeMembers.size}/$totalModels (${agreeCodes.joinToString(",")})"
-            else -> "Weighted 6-model probability edge"
+            agreeMembers.size == totalModels -> "Unanimous $totalModels/$totalModels ($codesText)"
+            agreeMembers.size >= (totalModels / 2) + 1 -> "${agreeMembers.size}/$totalModels agree ($codesText)"
+            agreeMembers.isNotEmpty() -> "Split ${agreeMembers.size}/$totalModels ($codesText)"
+            else -> "Stacking log-odds edge"
         }
 
         val bestSupportingReason = agreeMembers
-            .maxByOrNull { accuracyMap[it.modelId]?.metaWeight ?: 1.0 }
+            .maxByOrNull { stackingWeights.effectiveWeights[it.modelId] ?: accuracyMap[it.modelId]?.metaWeight ?: 1.0 }
             ?.reason
             ?.takeIf { it.isNotBlank() }
 
@@ -452,11 +616,11 @@ object CouncilConsensusEngine {
             .replace("\n", " ")
             .replace(Regex("""\s+"""), " ")
             .trim()
-            .take(86)
+            .take(78)
 
         return String.format(
             Locale.US,
-            "Final: %s (%.0f%%) — %s; %s",
+            "Judge: %s (%.0f%%) — %s; %s",
             finalPick.name,
             finalPct,
             agreementClause,

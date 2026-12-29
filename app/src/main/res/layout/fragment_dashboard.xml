@@ -175,7 +175,7 @@
                     android:layout_marginTop="10dp"
                     android:insetTop="0dp"
                     android:insetBottom="0dp"
-                    android:text="View 6-Model Local AI Council"
+                    android:text="View 11-Model AI Council + Judge"
                     android:textSize="12sp"
                     app:cornerRadius="10dp"
                     app:strokeColor="@color/accent_cyan_dim" />

@@ -107,7 +107,7 @@ class MainActivity : AppCompatActivity() {
                     val council = state.councilSnapshot
                     if (council != null) {
                         binding.txtMainActiveProviderPill.text =
-                            "6-AI Council • ${council.consensus.consensusBadge} (${council.totalElapsedMs}ms)"
+                            "11-AI Judge • ${council.consensus.consensusBadge} (${council.totalElapsedMs}ms)"
                         val colorRes = when (council.consensus.confidenceTier) {
                             "HIGH" -> R.color.accent_emerald
                             "MEDIUM" -> R.color.accent_amber
@@ -118,7 +118,7 @@ class MainActivity : AppCompatActivity() {
                         )
                     } else if (state.isServiceRunning) {
                         binding.txtMainActiveProviderPill.text =
-                            "6-AI Offline Council Active (P • A • E • T • B • Ph)"
+                            "11-AI Council Active • Stacking Judge Offline"
                         binding.txtMainActiveProviderPill.setTextColor(
                             ContextCompat.getColor(this@MainActivity, R.color.accent_emerald)
                         )
@@ -132,7 +132,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshTopAiPillIdle() {
         binding.txtMainActiveProviderPill.text =
-            "6-AI Local Council Ready • 100% Offline (Tap Council)"
+            "11-AI Council + Stacking Judge • 100% Offline"
         binding.txtMainActiveProviderPill.setTextColor(
             ContextCompat.getColor(this, R.color.accent_cyan)
         )

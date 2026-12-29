@@ -36,7 +36,7 @@
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
-                        android:text="6-MODEL LOCAL AI COUNCIL CONSENSUS"
+                        android:text="11-MODEL AI COUNCIL • STACKING JUDGE"
                         android:textColor="@color/accent_cyan"
                         android:textSize="11sp"
                         android:textStyle="bold" />
@@ -80,7 +80,7 @@
                     android:layout_marginTop="8dp"
                     android:background="@color/bg_surface_elevated"
                     android:padding="8dp"
-                    android:text="All 6 on-device engines (PatternBot, AdaptBot, EloBot, TrendBot, BayesBot &amp; PhysicsBot) run offline in &lt;50ms and blend accuracy-weighted probabilities."
+                    android:text="All 11 on-device engines (Pattern, Adapt, Elo, Trend, Bayes, Physics, Forest, Boost, Thompson, Plackett &amp; Markov) run 100% offline and feed the Meta-Logistic Stacking Judge."
                     android:textColor="@color/text_primary"
                     android:textSize="12sp" />
 
@@ -305,7 +305,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
-                    android:text="Evaluate All 6 Local Models"
+                    android:text="Evaluate All 11 Local Models"
                     app:cornerRadius="10dp" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
@@ -323,7 +323,7 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:text="6 ON-DEVICE COUNCIL MODELS"
+                android:text="11 ON-DEVICE COUNCIL MODELS"
                 android:textColor="@color/text_secondary"
                 android:textSize="11sp"
                 android:textStyle="bold" />
@@ -332,7 +332,7 @@
                 android:id="@+id/txtCouncilSeatsSummary"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="6/6 Active"
+                android:text="11/11 Active"
                 android:textColor="@color/accent_cyan"
                 android:textSize="11sp"
                 android:textStyle="bold" />

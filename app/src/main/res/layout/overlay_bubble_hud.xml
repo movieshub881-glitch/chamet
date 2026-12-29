@@ -379,7 +379,7 @@
                         android:textStyle="bold" />
                 </LinearLayout>
 
-                <!-- Active AI Council Dots (L, G, O, Q) & Tap-to-Peek Trigger -->
+                <!-- Active 11-Model AI Council Pills (2 compact rows) & Tap-to-Peek Trigger -->
                 <LinearLayout
                     android:id="@+id/councilStatusBar"
                     android:layout_width="match_parent"
@@ -388,106 +388,200 @@
                     android:background="@color/bg_surface_elevated"
                     android:clickable="true"
                     android:focusable="true"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal"
+                    android:orientation="vertical"
                     android:paddingHorizontal="6dp"
                     android:paddingVertical="3dp">
 
-                    <TextView
-                        android:layout_width="wrap_content"
+                    <LinearLayout
+                        android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:text="6-AI:"
-                        android:textColor="@color/text_secondary"
-                        android:textSize="9sp"
-                        android:textStyle="bold" />
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
 
-                    <TextView
-                        android:id="@+id/txtCouncilBadgeP"
-                        android:layout_width="18dp"
-                        android:layout_height="16dp"
-                        android:layout_marginStart="4dp"
-                        android:background="@drawable/bg_council_pill_muted"
-                        android:gravity="center"
-                        android:text="P"
-                        android:textColor="@color/text_muted"
-                        android:textSize="9sp"
-                        android:textStyle="bold" />
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="11-AI:"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="8.5sp"
+                            android:textStyle="bold" />
 
-                    <TextView
-                        android:id="@+id/txtCouncilBadgeA"
-                        android:layout_width="18dp"
-                        android:layout_height="16dp"
-                        android:layout_marginStart="3dp"
-                        android:background="@drawable/bg_council_pill_muted"
-                        android:gravity="center"
-                        android:text="A"
-                        android:textColor="@color/text_muted"
-                        android:textSize="9sp"
-                        android:textStyle="bold" />
+                        <TextView
+                            android:id="@+id/txtCouncilBadgeP"
+                            android:layout_width="17dp"
+                            android:layout_height="15dp"
+                            android:layout_marginStart="3dp"
+                            android:background="@drawable/bg_council_pill_muted"
+                            android:gravity="center"
+                            android:text="P"
+                            android:textColor="@color/text_muted"
+                            android:textSize="8sp"
+                            android:textStyle="bold" />
 
-                    <TextView
-                        android:id="@+id/txtCouncilBadgeE"
-                        android:layout_width="18dp"
-                        android:layout_height="16dp"
-                        android:layout_marginStart="3dp"
-                        android:background="@drawable/bg_council_pill_muted"
-                        android:gravity="center"
-                        android:text="E"
-                        android:textColor="@color/text_muted"
-                        android:textSize="9sp"
-                        android:textStyle="bold" />
+                        <TextView
+                            android:id="@+id/txtCouncilBadgeA"
+                            android:layout_width="17dp"
+                            android:layout_height="15dp"
+                            android:layout_marginStart="2dp"
+                            android:background="@drawable/bg_council_pill_muted"
+                            android:gravity="center"
+                            android:text="A"
+                            android:textColor="@color/text_muted"
+                            android:textSize="8sp"
+                            android:textStyle="bold" />
 
-                    <TextView
-                        android:id="@+id/txtCouncilBadgeT"
-                        android:layout_width="18dp"
-                        android:layout_height="16dp"
-                        android:layout_marginStart="3dp"
-                        android:background="@drawable/bg_council_pill_muted"
-                        android:gravity="center"
-                        android:text="T"
-                        android:textColor="@color/text_muted"
-                        android:textSize="9sp"
-                        android:textStyle="bold" />
+                        <TextView
+                            android:id="@+id/txtCouncilBadgeE"
+                            android:layout_width="17dp"
+                            android:layout_height="15dp"
+                            android:layout_marginStart="2dp"
+                            android:background="@drawable/bg_council_pill_muted"
+                            android:gravity="center"
+                            android:text="E"
+                            android:textColor="@color/text_muted"
+                            android:textSize="8sp"
+                            android:textStyle="bold" />
 
-                    <TextView
-                        android:id="@+id/txtCouncilBadgeB"
-                        android:layout_width="18dp"
-                        android:layout_height="16dp"
-                        android:layout_marginStart="3dp"
-                        android:background="@drawable/bg_council_pill_muted"
-                        android:gravity="center"
-                        android:text="B"
-                        android:textColor="@color/text_muted"
-                        android:textSize="9sp"
-                        android:textStyle="bold" />
+                        <TextView
+                            android:id="@+id/txtCouncilBadgeT"
+                            android:layout_width="17dp"
+                            android:layout_height="15dp"
+                            android:layout_marginStart="2dp"
+                            android:background="@drawable/bg_council_pill_muted"
+                            android:gravity="center"
+                            android:text="T"
+                            android:textColor="@color/text_muted"
+                            android:textSize="8sp"
+                            android:textStyle="bold" />
 
-                    <TextView
-                        android:id="@+id/txtCouncilBadgePh"
-                        android:layout_width="22dp"
-                        android:layout_height="16dp"
-                        android:layout_marginStart="3dp"
-                        android:background="@drawable/bg_council_pill_muted"
-                        android:gravity="center"
-                        android:text="Ph"
-                        android:textColor="@color/text_muted"
-                        android:textSize="8.5sp"
-                        android:textStyle="bold" />
+                        <TextView
+                            android:id="@+id/txtCouncilBadgeB"
+                            android:layout_width="17dp"
+                            android:layout_height="15dp"
+                            android:layout_marginStart="2dp"
+                            android:background="@drawable/bg_council_pill_muted"
+                            android:gravity="center"
+                            android:text="B"
+                            android:textColor="@color/text_muted"
+                            android:textSize="8sp"
+                            android:textStyle="bold" />
 
-                    <TextView
-                        android:id="@+id/txtCouncilPeekToggle"
-                        android:layout_width="0dp"
+                        <TextView
+                            android:id="@+id/txtCouncilBadgePh"
+                            android:layout_width="20dp"
+                            android:layout_height="15dp"
+                            android:layout_marginStart="2dp"
+                            android:background="@drawable/bg_council_pill_muted"
+                            android:gravity="center"
+                            android:text="Ph"
+                            android:textColor="@color/text_muted"
+                            android:textSize="8sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/txtCouncilPeekToggle"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:ellipsize="end"
+                            android:gravity="end|center_vertical"
+                            android:maxLines="1"
+                            android:text="▾ 11-AI"
+                            android:textColor="@color/accent_cyan"
+                            android:textSize="8.5sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:ellipsize="end"
-                        android:gravity="end|center_vertical"
-                        android:maxLines="1"
-                        android:text="▾ Peek"
-                        android:textColor="@color/accent_cyan"
-                        android:textSize="9sp"
-                        android:textStyle="bold" />
+                        android:layout_marginTop="2dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="ML+:"
+                            android:textColor="@color/text_muted"
+                            android:textSize="8sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/txtCouncilBadgeF"
+                            android:layout_width="17dp"
+                            android:layout_height="15dp"
+                            android:layout_marginStart="4dp"
+                            android:background="@drawable/bg_council_pill_muted"
+                            android:gravity="center"
+                            android:text="F"
+                            android:textColor="@color/text_muted"
+                            android:textSize="8sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/txtCouncilBadgeGb"
+                            android:layout_width="20dp"
+                            android:layout_height="15dp"
+                            android:layout_marginStart="2dp"
+                            android:background="@drawable/bg_council_pill_muted"
+                            android:gravity="center"
+                            android:text="Gb"
+                            android:textColor="@color/text_muted"
+                            android:textSize="8sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/txtCouncilBadgeTh"
+                            android:layout_width="20dp"
+                            android:layout_height="15dp"
+                            android:layout_marginStart="2dp"
+                            android:background="@drawable/bg_council_pill_muted"
+                            android:gravity="center"
+                            android:text="Th"
+                            android:textColor="@color/text_muted"
+                            android:textSize="8sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/txtCouncilBadgePL"
+                            android:layout_width="20dp"
+                            android:layout_height="15dp"
+                            android:layout_marginStart="2dp"
+                            android:background="@drawable/bg_council_pill_muted"
+                            android:gravity="center"
+                            android:text="PL"
+                            android:textColor="@color/text_muted"
+                            android:textSize="8sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/txtCouncilBadgeM"
+                            android:layout_width="17dp"
+                            android:layout_height="15dp"
+                            android:layout_marginStart="2dp"
+                            android:background="@drawable/bg_council_pill_muted"
+                            android:gravity="center"
+                            android:text="M"
+                            android:textColor="@color/text_muted"
+                            android:textSize="8sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/txtCouncilJudgeTag"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:ellipsize="end"
+                            android:gravity="end|center_vertical"
+                            android:maxLines="1"
+                            android:text="Stacking Judge"
+                            android:textColor="@color/text_muted"
+                            android:textSize="8sp" />
+                    </LinearLayout>
                 </LinearLayout>
 
-                <!-- Optional Expandable 6-Model Individual Picks Peek Drawer -->
+                <!-- Optional Expandable 11-Model Individual Picks Peek Drawer -->
                 <LinearLayout
                     android:id="@+id/councilPeekContainer"
                     android:layout_width="match_parent"
@@ -507,7 +601,7 @@
                         android:maxLines="1"
                         android:text="P • PatternBot: --"
                         android:textColor="@color/text_secondary"
-                        android:textSize="9sp" />
+                        android:textSize="8.5sp" />
 
                     <TextView
                         android:id="@+id/txtCouncilPeekA"
@@ -518,7 +612,7 @@
                         android:maxLines="1"
                         android:text="A • AdaptBot: --"
                         android:textColor="@color/text_secondary"
-                        android:textSize="9sp" />
+                        android:textSize="8.5sp" />
 
                     <TextView
                         android:id="@+id/txtCouncilPeekE"
@@ -529,7 +623,7 @@
                         android:maxLines="1"
                         android:text="E • EloBot: --"
                         android:textColor="@color/text_secondary"
-                        android:textSize="9sp" />
+                        android:textSize="8.5sp" />
 
                     <TextView
                         android:id="@+id/txtCouncilPeekT"
@@ -540,7 +634,7 @@
                         android:maxLines="1"
                         android:text="T • TrendBot: --"
                         android:textColor="@color/text_secondary"
-                        android:textSize="9sp" />
+                        android:textSize="8.5sp" />
 
                     <TextView
                         android:id="@+id/txtCouncilPeekB"
@@ -551,7 +645,7 @@
                         android:maxLines="1"
                         android:text="B • BayesBot: --"
                         android:textColor="@color/text_secondary"
-                        android:textSize="9sp" />
+                        android:textSize="8.5sp" />
 
                     <TextView
                         android:id="@+id/txtCouncilPeekPh"
@@ -562,7 +656,62 @@
                         android:maxLines="1"
                         android:text="Ph • PhysicsBot: --"
                         android:textColor="@color/text_secondary"
-                        android:textSize="9sp" />
+                        android:textSize="8.5sp" />
+
+                    <TextView
+                        android:id="@+id/txtCouncilPeekF"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="1dp"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:text="F • ForestBot: --"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="8.5sp" />
+
+                    <TextView
+                        android:id="@+id/txtCouncilPeekGb"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="1dp"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:text="Gb • BoostBot: --"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="8.5sp" />
+
+                    <TextView
+                        android:id="@+id/txtCouncilPeekTh"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="1dp"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:text="Th • ThompsonBot: --"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="8.5sp" />
+
+                    <TextView
+                        android:id="@+id/txtCouncilPeekPL"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="1dp"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:text="PL • PlackettBot: --"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="8.5sp" />
+
+                    <TextView
+                        android:id="@+id/txtCouncilPeekM"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="1dp"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:text="M • MarkovBot: --"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="8.5sp" />
                 </LinearLayout>
 
                 <TextView

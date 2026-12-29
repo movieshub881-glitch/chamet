@@ -173,7 +173,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="6-Model Local AI Accuracy Leaderboard"
+                    android:text="11-Model Local AI Accuracy Leaderboard"
                     android:textColor="@color/text_primary"
                     android:textSize="15sp"
                     android:textStyle="bold" />
@@ -183,7 +183,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="2dp"
-                    android:text="Ranks PatternBot, AdaptBot, EloBot, TrendBot, BayesBot &amp; PhysicsBot by live accuracy %."
+                    android:text="Ranks all 11 local models (#1–#11) + Stacking Judge weights by live accuracy %."
                     android:textColor="@color/accent_cyan"
                     android:textSize="11sp"
                     android:textStyle="bold" />

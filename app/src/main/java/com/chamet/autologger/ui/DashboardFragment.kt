@@ -299,10 +299,10 @@ class DashboardFragment : Fragment() {
                     if (pred != null) {
                         binding.txtLivePredictionSummary.text = buildString {
                             if (council != null) {
-                                append("6-AI Consensus: ${council.consensus.consensusBadge} (${council.totalElapsedMs}ms)\n")
+                                append("11-AI Judge: ${council.consensus.consensusBadge} (${council.totalElapsedMs}ms)\n")
                                 append("${council.consensus.summaryLine}\n")
                                 val seatLine = council.models.joinToString(" | ") { m ->
-                                    "${m.modelId.shortCode}:${m.topPick.name}"
+                                    "${m.modelId.shortCode}:${m.topPick.name.take(3)}"
                                 }
                                 append("Models: $seatLine\n")
                             } else {

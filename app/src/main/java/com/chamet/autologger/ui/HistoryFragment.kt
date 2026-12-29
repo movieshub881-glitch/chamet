@@ -160,7 +160,7 @@ class HistoryFragment : Fragment() {
             MaterialAlertDialogBuilder(requireContext())
                 .setTitle("Reset AI Brain & Data?")
                 .setMessage(
-                    "This will permanently delete all ${currentRounds.size} logged race record(s) and reset all 6 learned AI weights back to defaults (40/24/16/8/7/5) with 0 evaluated rounds."
+                    "This will permanently delete all ${currentRounds.size} logged race record(s) and reset all 11 local AI models, Stacking Judge stats, and AdaptBot's 6 learned weights back to defaults (40/24/16/8/7/5) with 0 evaluated rounds."
                 )
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Reset All") { _, _ ->
@@ -540,7 +540,7 @@ class HistoryFragment : Fragment() {
                             stat.evaluatedCount
                         )
                     }
-                    append("6-AI Accuracy: $aiLine\n")
+                    append("11-AI Accuracy: $aiLine\n")
                 }
                 append("------------------------------------------------------------\n")
                 val total = rounds.size

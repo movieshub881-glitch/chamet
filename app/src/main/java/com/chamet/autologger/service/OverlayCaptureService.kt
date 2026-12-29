@@ -60,6 +60,8 @@ import com.google.android.material.switchmaterial.SwitchMaterial
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -153,19 +155,23 @@ class OverlayCaptureService : LifecycleService() {
         } else {
             emptyList()
         }
-        val initialProviderBadge = configuredChain.firstOrNull()?.provider?.badgeName
+        val initialConfig = configuredChain.firstOrNull()
+        val initialProviderBadge = initialConfig?.provider?.badgeName
             ?: AiProvider.LOCAL_AI.badgeName
+        val initialModelId = initialConfig?.model.orEmpty()
 
         OverlayStateBus.update {
             it.copy(
                 isServiceRunning = true,
                 isDebugOcrEnabled = app.preferences.debugOcrOverlayEnabled,
                 statusMessage = "Overlay active",
-                activeProviderBadge = initialProviderBadge
+                activeProviderBadge = initialProviderBadge,
+                activeModelId = initialModelId
             )
         }
 
         observeBrainState()
+        observeProviderPillUpdates()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -263,6 +269,17 @@ class OverlayCaptureService : LifecycleService() {
                 OverlayStateBus.update { it.copy(brainState = brain) }
                 refreshOverlayUi()
             }
+        }
+    }
+
+    private fun observeProviderPillUpdates() {
+        lifecycleScope.launch {
+            OverlayStateBus.state
+                .map { it.activeProviderBadge to it.activeModelId }
+                .distinctUntilChanged()
+                .collect {
+                    refreshOverlayUi()
+                }
         }
     }
 
@@ -841,6 +858,9 @@ class OverlayCaptureService : LifecycleService() {
 
             when (outcome) {
                 is HybridCloudOutcome.CloudSuccess -> {
+                    if (outcome.autoHealedFromModel != null) {
+                        app.preferences.updateModelForProvider(outcome.provider, outcome.modelUsed)
+                    }
                     val history = withContext(Dispatchers.IO) {
                         app.repository.getAllRoundsOnce()
                     }
@@ -852,7 +872,9 @@ class OverlayCaptureService : LifecycleService() {
                             cloudPrediction = outcome.prediction,
                             providerBadgeName = outcome.provider.badgeName,
                             history = history,
-                            brainState = brain
+                            brainState = brain,
+                            providerModel = outcome.modelUsed,
+                            statusNote = outcome.statusNote
                         )
                     }
                     if (mergedUpdate != null && request.generation == activeRoundGeneration) {
@@ -867,6 +889,7 @@ class OverlayCaptureService : LifecycleService() {
                     OverlayStateBus.update { prev ->
                         prev.copy(
                             activeProviderBadge = AiProvider.LOCAL_AI.badgeName,
+                            activeModelId = "",
                             visionInsightText = ""
                         )
                     }
@@ -969,6 +992,12 @@ class OverlayCaptureService : LifecycleService() {
             val resolvedProvider = update.prediction?.providerName
                 ?: prev.activeProviderBadge.takeIf { it.isNotBlank() }
                 ?: AiProvider.LOCAL_AI.badgeName
+            val resolvedModel = when {
+                update.prediction == null -> prev.activeModelId
+                update.prediction.providerModel.isNotBlank() -> update.prediction.providerModel
+                resolvedProvider == AiProvider.LOCAL_AI.badgeName -> ""
+                else -> prev.activeModelId
+            }
             prev.copy(
                 isScanning = false,
                 status = update.status,
@@ -985,6 +1014,7 @@ class OverlayCaptureService : LifecycleService() {
                 cleanedOcrDebugText = update.cleanedOcrDebugText,
                 lastCaptureTimeFormatted = timeStr,
                 activeProviderBadge = resolvedProvider,
+                activeModelId = resolvedModel,
                 visionInsightText = update.prediction?.visionReason.orEmpty()
             )
         }
@@ -1419,6 +1449,7 @@ class OverlayCaptureService : LifecycleService() {
         bindPredictionRows(
             prediction = state.prediction,
             activeProviderBadge = state.activeProviderBadge,
+            activeModelId = state.activeModelId,
             visionInsight = state.visionInsightText
         )
     }
@@ -1426,12 +1457,16 @@ class OverlayCaptureService : LifecycleService() {
     private fun bindPredictionRows(
         prediction: AiPredictionResult?,
         activeProviderBadge: String,
+        activeModelId: String,
         visionInsight: String
     ) {
         val displayedProvider = (prediction?.providerName?.takeIf { it.isNotBlank() }
             ?: activeProviderBadge.takeIf { it.isNotBlank() }
             ?: AiProvider.LOCAL_AI.badgeName)
-        setTextIfChanged(txtProviderBadge, displayedProvider)
+        val displayedModel = (prediction?.providerModel?.takeIf { it.isNotBlank() }
+            ?: activeModelId)
+        val pillLabel = formatCompactProviderPill(displayedProvider, displayedModel)
+        setTextIfChanged(txtProviderBadge, pillLabel)
         val providerColorRes = when (displayedProvider) {
             AiProvider.GEMINI.badgeName -> R.color.accent_cyan
             AiProvider.OPENROUTER.badgeName -> R.color.accent_emerald
@@ -1506,6 +1541,22 @@ class OverlayCaptureService : LifecycleService() {
                 setTextIfChanged(holder.reason, item.reasonTag)
                 setProgressIfChanged(holder.bar, item.winProbabilityPercent.toInt().coerceIn(0, 100))
             }
+        }
+    }
+
+    private fun formatCompactProviderPill(providerName: String, modelId: String): String {
+        if (modelId.isBlank() || providerName == AiProvider.LOCAL_AI.badgeName) {
+            return providerName
+        }
+        val cleanModel = modelId
+            .removePrefix("models/")
+            .substringAfterLast('/')
+            .removePrefix("gemini-")
+            .trim()
+        return if (cleanModel.isNotBlank()) {
+            "$providerName • $cleanModel"
+        } else {
+            providerName
         }
     }
 

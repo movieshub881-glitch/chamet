@@ -56,8 +56,17 @@ class LoggerPreferences(context: Context) {
         set(value) = prefs.edit().putBoolean(KEY_GEMINI_ENABLED, value).apply()
 
     var geminiModel: String
-        get() = prefs.getString(KEY_GEMINI_MODEL, DEFAULT_GEMINI_MODEL)?.takeIf { it.isNotBlank() }
-            ?: DEFAULT_GEMINI_MODEL
+        get() {
+            val saved = prefs.getString(KEY_GEMINI_MODEL, DEFAULT_GEMINI_MODEL)
+                ?.trim()
+                ?.takeIf { it.isNotBlank() }
+                ?: return DEFAULT_GEMINI_MODEL
+            if (saved.lowercase() in com.chamet.autologger.ai.cloud.AiProvider.DEPRECATED_GEMINI_MODELS) {
+                prefs.edit().putString(KEY_GEMINI_MODEL, DEFAULT_GEMINI_MODEL).apply()
+                return DEFAULT_GEMINI_MODEL
+            }
+            return saved
+        }
         set(value) = prefs.edit().putString(KEY_GEMINI_MODEL, value.trim().ifBlank { DEFAULT_GEMINI_MODEL }).apply()
 
     var geminiApiKey: String
@@ -89,6 +98,17 @@ class LoggerPreferences(context: Context) {
     var groqApiKey: String
         get() = keyStore.getSecret(KEY_SECRET_GROQ)
         set(value) = keyStore.putSecret(KEY_SECRET_GROQ, value)
+
+    fun updateModelForProvider(provider: com.chamet.autologger.ai.cloud.AiProvider, modelId: String) {
+        val clean = modelId.trim()
+        if (clean.isEmpty()) return
+        when (provider) {
+            com.chamet.autologger.ai.cloud.AiProvider.GEMINI -> geminiModel = clean
+            com.chamet.autologger.ai.cloud.AiProvider.OPENROUTER -> openRouterModel = clean
+            com.chamet.autologger.ai.cloud.AiProvider.GROQ -> groqModel = clean
+            com.chamet.autologger.ai.cloud.AiProvider.LOCAL_AI -> Unit
+        }
+    }
 
     fun hasAnyConfiguredCloudProvider(): Boolean {
         return (geminiEnabled && geminiApiKey.isNotBlank()) ||
@@ -123,7 +143,7 @@ class LoggerPreferences(context: Context) {
         const val DEFAULT_INTERVAL_MS = 3000L
         const val UNSET_DIMEN = -1
         const val DEFAULT_PRIMARY_PROVIDER = "GEMINI"
-        const val DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+        const val DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
         const val DEFAULT_OPENROUTER_MODEL = "qwen/qwen2.5-vl-72b-instruct:free"
         const val DEFAULT_GROQ_MODEL = "meta-llama/llama-4-scout-17b-16e-instruct"
     }

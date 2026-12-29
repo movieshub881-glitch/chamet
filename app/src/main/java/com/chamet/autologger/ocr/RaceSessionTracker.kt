@@ -355,7 +355,9 @@ class RaceSessionTracker(
         cloudPrediction: com.chamet.autologger.ai.cloud.ParsedVisionPrediction,
         providerBadgeName: String,
         history: List<RaceRound>,
-        brainState: AiBrainState
+        brainState: AiBrainState,
+        providerModel: String = "",
+        statusNote: String? = null
     ): SessionFrameUpdate? {
         if (roundJustCompleted) return null
 
@@ -421,12 +423,19 @@ class RaceSessionTracker(
             predictions = topAdjusted,
             confidenceLabel = cloudPrediction.confidence,
             providerName = providerBadgeName,
+            providerModel = providerModel,
             visionReason = cloudPrediction.reason
         ).also { lastPrediction = it }
 
+        val headlineStatus = if (!statusNote.isNullOrBlank()) {
+            statusNote
+        } else {
+            "$providerBadgeName • ${targetTrack.name}-$targetSlot"
+        }
+
         return SessionFrameUpdate(
             status = FrameStatus.LIVE_PREDICTION_READY,
-            statusMessage = "$providerBadgeName • ${targetTrack.name}-$targetSlot",
+            statusMessage = headlineStatus,
             activeTrack = targetTrack,
             activeSlot = targetSlot,
             activeLineup = targetLineup,
@@ -437,7 +446,7 @@ class RaceSessionTracker(
             ocrConfidencePercent = 100,
             consensusInfo = providerBadgeName,
             rawOcrDebugText = "",
-            cleanedOcrDebugText = "$providerBadgeName: ${targetTrack.name}-$targetSlot | ${
+            cleanedOcrDebugText = "$providerBadgeName ($providerModel): ${targetTrack.name}-$targetSlot | ${
                 topAdjusted.joinToString(", ") {
                     "${it.vehicle.name}=${String.format(Locale.US, "%.0f%%", it.winProbabilityPercent)}"
                 }

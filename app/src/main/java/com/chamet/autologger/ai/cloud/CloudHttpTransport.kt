@@ -21,6 +21,12 @@ data class HttpTransportResponse(
 }
 
 interface CloudHttpTransport {
+    suspend fun getJson(
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        timeoutMs: Int = 12_000
+    ): HttpTransportResponse
+
     suspend fun postJson(
         url: String,
         headers: Map<String, String>,
@@ -31,30 +37,60 @@ interface CloudHttpTransport {
 
 class HttpUrlConnectionTransport : CloudHttpTransport {
 
+    override suspend fun getJson(
+        url: String,
+        headers: Map<String, String>,
+        timeoutMs: Int
+    ): HttpTransportResponse = executeJsonRequest(
+        method = "GET",
+        url = url,
+        headers = headers,
+        jsonBody = null,
+        timeoutMs = timeoutMs
+    )
+
     override suspend fun postJson(
         url: String,
         headers: Map<String, String>,
         jsonBody: String,
+        timeoutMs: Int
+    ): HttpTransportResponse = executeJsonRequest(
+        method = "POST",
+        url = url,
+        headers = headers,
+        jsonBody = jsonBody,
+        timeoutMs = timeoutMs
+    )
+
+    private suspend fun executeJsonRequest(
+        method: String,
+        url: String,
+        headers: Map<String, String>,
+        jsonBody: String?,
         timeoutMs: Int
     ): HttpTransportResponse = withContext(Dispatchers.IO) {
         var connection: HttpURLConnection? = null
         try {
             val target = URL(url)
             connection = (target.openConnection() as HttpURLConnection).apply {
-                requestMethod = "POST"
+                requestMethod = method
                 doInput = true
-                doOutput = true
+                doOutput = jsonBody != null
                 useCaches = false
                 connectTimeout = timeoutMs.coerceIn(3_000, 10_000)
                 readTimeout = timeoutMs.coerceIn(4_000, 25_000)
-                setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                 setRequestProperty("Accept", "application/json")
+                if (jsonBody != null) {
+                    setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                }
                 headers.forEach { (k, v) -> setRequestProperty(k, v) }
             }
 
-            OutputStreamWriter(connection.outputStream, Charsets.UTF_8).use { writer ->
-                writer.write(jsonBody)
-                writer.flush()
+            if (jsonBody != null) {
+                OutputStreamWriter(connection.outputStream, Charsets.UTF_8).use { writer ->
+                    writer.write(jsonBody)
+                    writer.flush()
+                }
             }
 
             val code = connection.responseCode

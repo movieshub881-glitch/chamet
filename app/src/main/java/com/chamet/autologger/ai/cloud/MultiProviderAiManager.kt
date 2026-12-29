@@ -11,7 +11,8 @@ data class ProviderAttemptLog(
     val succeeded: Boolean,
     val httpCode: Int?,
     val detail: String,
-    val latencyMs: Long
+    val latencyMs: Long,
+    val modelAttempted: String = ""
 )
 
 sealed class HybridCloudOutcome {
@@ -20,7 +21,9 @@ sealed class HybridCloudOutcome {
         val modelUsed: String,
         val prediction: ParsedVisionPrediction,
         val latencyMs: Long,
-        val attempts: List<ProviderAttemptLog>
+        val attempts: List<ProviderAttemptLog>,
+        val autoHealedFromModel: String? = null,
+        val statusNote: String? = null
     ) : HybridCloudOutcome()
 
     data class FallbackLocal(
@@ -34,12 +37,15 @@ data class ProviderTestResult(
     val success: Boolean,
     val httpCode: Int?,
     val latencyMs: Long,
-    val message: String
+    val message: String,
+    val finalModel: String = "",
+    val autoSwitchedFromModel: String? = null
 )
 
 class MultiProviderAiManager(
     private val transport: CloudHttpTransport = HttpUrlConnectionTransport(),
-    private val nowMillisProvider: () -> Long = { System.currentTimeMillis() }
+    private val nowMillisProvider: () -> Long = { System.currentTimeMillis() },
+    val modelFetcher: LiveModelCatalogFetcher = LiveModelCatalogFetcher(transport)
 ) {
 
     private val rateLimitedUntilMillis = ConcurrentHashMap<AiProvider, Long>()
@@ -82,12 +88,17 @@ class MultiProviderAiManager(
         }
 
         // Skip providers temporarily in 429 cooldown unless none remain outside cooldown
-        val activeNonCooled = ordered.filter { cfg ->
+        return ordered.filter { cfg ->
             val until = rateLimitedUntilMillis[cfg.provider] ?: 0L
             nowMillis >= until
         }
-        return activeNonCooled
     }
+
+    suspend fun fetchAvailableModels(
+        provider: AiProvider,
+        apiKey: String,
+        useCache: Boolean = false
+    ): FetchModelsResult = modelFetcher.fetchModels(provider, apiKey, useCache)
 
     suspend fun analyzeRaceWithFallback(
         prompts: HybridVisionPromptPayload,
@@ -120,15 +131,35 @@ class MultiProviderAiManager(
 
         for (cfg in chain) {
             val start = nowMillisProvider()
-            val callResult = invokeProvider(
-                config = cfg,
+            var activeModel = cfg.model.trim().ifBlank { cfg.provider.defaultModel }
+            var callResult = invokeProvider(
+                config = cfg.copy(model = activeModel),
                 systemPrompt = prompts.systemPrompt,
                 userPrompt = prompts.userPrompt,
                 imageBase64Jpeg = imageBase64Jpeg,
                 maxTokens = 450,
                 timeoutMs = DEFAULT_VISION_TIMEOUT_MS
             )
-            val latency = (nowMillisProvider() - start).coerceAtLeast(1L)
+            var latency = (nowMillisProvider() - start).coerceAtLeast(1L)
+            var autoHealedFrom: String? = null
+            var healNote: String? = null
+
+            // Auto-Heal: if model returned 404 / deprecated / retired, refresh live models & retry best candidate
+            if (isModelRetiredOrNotFound(callResult.response)) {
+                val healedAttempt = attemptAutoHealModelForPrediction(
+                    config = cfg.copy(model = activeModel),
+                    failedResponse = callResult.response,
+                    prompts = prompts,
+                    imageBase64Jpeg = imageBase64Jpeg
+                )
+                if (healedAttempt != null) {
+                    autoHealedFrom = activeModel
+                    activeModel = healedAttempt.modelUsed
+                    callResult = healedAttempt.invokeResult
+                    latency = (nowMillisProvider() - start).coerceAtLeast(1L)
+                    healNote = "$autoHealedFrom retired — auto-switched to $activeModel"
+                }
+            }
 
             val response = callResult.response
             if (response.isRateLimited) {
@@ -139,8 +170,9 @@ class MultiProviderAiManager(
                         provider = cfg.provider,
                         succeeded = false,
                         httpCode = 429,
-                        detail = "Rate limit HTTP 429 -> cooldown 60s",
-                        latencyMs = latency
+                        detail = "Rate limit HTTP 429 -> fallback chain",
+                        latencyMs = latency,
+                        modelAttempted = activeModel
                     )
                 )
                 continue
@@ -153,7 +185,8 @@ class MultiProviderAiManager(
                         succeeded = false,
                         httpCode = response.httpCode.takeIf { it > 0 },
                         detail = response.errorMessage ?: "HTTP ${response.httpCode}",
-                        latencyMs = latency
+                        latencyMs = latency,
+                        modelAttempted = activeModel
                     )
                 )
                 continue
@@ -167,7 +200,8 @@ class MultiProviderAiManager(
                         succeeded = false,
                         httpCode = response.httpCode,
                         detail = "Empty text content in provider JSON",
-                        latencyMs = latency
+                        latencyMs = latency,
+                        modelAttempted = activeModel
                     )
                 )
                 continue
@@ -186,29 +220,32 @@ class MultiProviderAiManager(
                         succeeded = false,
                         httpCode = response.httpCode,
                         detail = "Model output did not match strict prediction schema",
-                        latencyMs = latency
+                        latencyMs = latency,
+                        modelAttempted = activeModel
                     )
                 )
                 continue
             }
 
-            // Clear any prior rate-limit cooldown on clean success
             rateLimitedUntilMillis.remove(cfg.provider)
             attempts.add(
                 ProviderAttemptLog(
                     provider = cfg.provider,
                     succeeded = true,
                     httpCode = response.httpCode,
-                    detail = "OK (${cfg.model})",
-                    latencyMs = latency
+                    detail = healNote ?: "OK ($activeModel)",
+                    latencyMs = latency,
+                    modelAttempted = activeModel
                 )
             )
             return HybridCloudOutcome.CloudSuccess(
                 provider = cfg.provider,
-                modelUsed = cfg.model,
+                modelUsed = activeModel,
                 prediction = parsed,
                 latencyMs = latency,
-                attempts = attempts
+                attempts = attempts,
+                autoHealedFromModel = autoHealedFrom,
+                statusNote = healNote
             )
         }
 
@@ -231,7 +268,8 @@ class MultiProviderAiManager(
                 success = false,
                 httpCode = null,
                 latencyMs = 0L,
-                message = "Enter an API key first."
+                message = "Enter an API key first.",
+                finalModel = model.trim().ifBlank { provider.defaultModel }
             )
         }
         val cleanModel = model.trim().ifBlank { provider.defaultModel }
@@ -243,16 +281,9 @@ class MultiProviderAiManager(
         )
 
         val start = nowMillisProvider()
-        val res = invokeProvider(
-            config = cfg,
-            systemPrompt = "You are a connectivity test endpoint.",
-            userPrompt = "Reply ONLY with JSON: {\"status\":\"ok\"}",
-            imageBase64Jpeg = null,
-            maxTokens = 32,
-            timeoutMs = 10_000
-        )
-        val elapsed = (nowMillisProvider() - start).coerceAtLeast(1L)
-        val http = res.response
+        val initialRes = sendConnectivityPing(cfg)
+        val initialElapsed = (nowMillisProvider() - start).coerceAtLeast(1L)
+        val http = initialRes.response
 
         if (http.isSuccess) {
             rateLimitedUntilMillis.remove(provider)
@@ -260,18 +291,134 @@ class MultiProviderAiManager(
                 provider = provider,
                 success = true,
                 httpCode = http.httpCode,
-                latencyMs = elapsed,
-                message = "Connected OK (${elapsed}ms) • Model: $cleanModel"
+                latencyMs = initialElapsed,
+                message = "Connected • $cleanModel • ${initialElapsed}ms",
+                finalModel = cleanModel
             )
+        }
+
+        // Auto-Heal on HTTP 404 (deprecated/retired) OR HTTP 429 (rate limited):
+        // Refresh live model list and test the best working candidate automatically
+        if (isModelRetiredOrNotFound(http) || http.isRateLimited) {
+            val isRateLimit = http.isRateLimited
+            val fetchRes = modelFetcher.fetchModels(provider, trimmedKey, useCache = false)
+            val candidates = pickReplacementCandidates(
+                provider = provider,
+                failedModel = cleanModel,
+                fetchedModels = fetchRes.models
+            )
+            for (candidateId in candidates.take(2)) {
+                val candStart = nowMillisProvider()
+                val candRes = sendConnectivityPing(cfg.copy(model = candidateId))
+                val totalElapsed = (nowMillisProvider() - start).coerceAtLeast(1L)
+                if (candRes.response.isSuccess) {
+                    rateLimitedUntilMillis.remove(provider)
+                    val reasonWord = if (isRateLimit) "rate-limited (429)" else "retired"
+                    return ProviderTestResult(
+                        provider = provider,
+                        success = true,
+                        httpCode = candRes.response.httpCode,
+                        latencyMs = (nowMillisProvider() - candStart).coerceAtLeast(1L),
+                        message = "$cleanModel $reasonWord — auto-switched to $candidateId • ${totalElapsed}ms",
+                        finalModel = candidateId,
+                        autoSwitchedFromModel = cleanModel
+                    )
+                }
+            }
         }
 
         return ProviderTestResult(
             provider = provider,
             success = false,
             httpCode = http.httpCode.takeIf { it > 0 },
-            latencyMs = elapsed,
-            message = http.errorMessage ?: "Connection failed"
+            latencyMs = initialElapsed,
+            message = http.errorMessage ?: "Connection failed",
+            finalModel = cleanModel
         )
+    }
+
+    private suspend fun sendConnectivityPing(cfg: CloudProviderConfig): ProviderInvokeResult {
+        return invokeProvider(
+            config = cfg,
+            systemPrompt = "You are a connectivity test endpoint.",
+            userPrompt = "Reply ONLY with JSON: {\"status\":\"ok\"}",
+            imageBase64Jpeg = null,
+            maxTokens = 32,
+            timeoutMs = 10_000
+        )
+    }
+
+    private data class HealedPredictionAttempt(
+        val modelUsed: String,
+        val invokeResult: ProviderInvokeResult
+    )
+
+    private suspend fun attemptAutoHealModelForPrediction(
+        config: CloudProviderConfig,
+        failedResponse: HttpTransportResponse,
+        prompts: HybridVisionPromptPayload,
+        imageBase64Jpeg: String?
+    ): HealedPredictionAttempt? {
+        if (!isModelRetiredOrNotFound(failedResponse)) return null
+        val fetchRes = modelFetcher.fetchModels(config.provider, config.apiKey, useCache = false)
+        val candidates = pickReplacementCandidates(
+            provider = config.provider,
+            failedModel = config.model,
+            fetchedModels = fetchRes.models
+        )
+        for (candidateId in candidates.take(2)) {
+            val res = invokeProvider(
+                config = config.copy(model = candidateId),
+                systemPrompt = prompts.systemPrompt,
+                userPrompt = prompts.userPrompt,
+                imageBase64Jpeg = imageBase64Jpeg,
+                maxTokens = 450,
+                timeoutMs = DEFAULT_VISION_TIMEOUT_MS
+            )
+            if (res.response.isSuccess && !res.extractedText.isNullOrBlank()) {
+                return HealedPredictionAttempt(candidateId, res)
+            }
+        }
+        return null
+    }
+
+    private fun pickReplacementCandidates(
+        provider: AiProvider,
+        failedModel: String,
+        fetchedModels: List<FetchedAiModel>
+    ): List<String> {
+        val ordered = mutableListOf<String>()
+        // Prioritize vision-capable / free / recommended live models first
+        fetchedModels
+            .filter { it.isVision && !it.id.equals(failedModel, ignoreCase = true) }
+            .forEach { ordered.add(it.id) }
+        fetchedModels
+            .filter { !it.id.equals(failedModel, ignoreCase = true) && it.id !in ordered }
+            .forEach { ordered.add(it.id) }
+
+        modelFetcher.getRecommendedFallbackModels(provider)
+            .filter { !it.id.equals(failedModel, ignoreCase = true) && it.id !in ordered }
+            .forEach { ordered.add(it.id) }
+        return ordered
+    }
+
+    internal fun isModelRetiredOrNotFound(response: HttpTransportResponse): Boolean {
+        if (response.httpCode == 404) return true
+        if (response.httpCode != 400) return false
+        val combined = "${response.errorMessage.orEmpty()} ${response.body}".lowercase()
+        val signals = listOf(
+            "not found",
+            "not supported for generatecontent",
+            "deprecated",
+            "retired",
+            "decommissioned",
+            "does not exist",
+            "model_not_found",
+            "unknown model",
+            "invalid model",
+            "no endpoints found"
+        )
+        return signals.any { combined.contains(it) }
     }
 
     fun clearCooldowns() {

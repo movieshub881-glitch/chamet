@@ -3,13 +3,16 @@ package com.chamet.autologger.ui
 import android.content.Intent
 import android.os.Bundle
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.chamet.autologger.ChametAutoLoggerApp
 import com.chamet.autologger.R
+import com.chamet.autologger.ai.cloud.AiProvider
 import com.chamet.autologger.databinding.ActivityMainBinding
+import com.chamet.autologger.service.OverlayStateBus
 import kotlinx.coroutines.launch
 
 class MainActivity : AppCompatActivity() {
@@ -44,6 +47,10 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        binding.bannerActiveAiPill.setOnClickListener {
+            binding.bottomNav.selectedItemId = R.id.nav_ai_settings
+        }
+
         if (savedInstanceState == null) {
             val startTab = intent?.getStringExtra(EXTRA_OPEN_TAB)
             when (startTab) {
@@ -55,6 +62,13 @@ class MainActivity : AppCompatActivity() {
         }
 
         observeRoundCount()
+        observeActiveAiPill()
+        refreshTopAiPillFromPrefs()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshTopAiPillFromPrefs()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -81,6 +95,54 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    private fun observeActiveAiPill() {
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                OverlayStateBus.state.collect { state ->
+                    if (state.isServiceRunning) {
+                        renderTopAiPill(state.activeProviderBadge, state.activeModelId)
+                    } else {
+                        refreshTopAiPillFromPrefs()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun refreshTopAiPillFromPrefs() {
+        val prefs = app.preferences
+        val primary = AiProvider.fromId(prefs.primaryAiProviderId)
+        if (!prefs.hybridCloudAiEnabled || primary == AiProvider.LOCAL_AI || !prefs.hasAnyConfiguredCloudProvider()) {
+            renderTopAiPill(AiProvider.LOCAL_AI.badgeName, "")
+            return
+        }
+        val activeChain = app.multiProviderAiManager.resolveOrderedCloudChain(
+            configs = app.multiProviderAiManager.buildConfigsFromPreferences(prefs),
+            primaryProvider = primary
+        )
+        val first = activeChain.firstOrNull()
+        renderTopAiPill(
+            providerName = first?.provider?.badgeName ?: AiProvider.LOCAL_AI.badgeName,
+            modelId = first?.model.orEmpty()
+        )
+    }
+
+    private fun renderTopAiPill(providerName: String, modelId: String) {
+        val label = if (modelId.isNotBlank() && providerName != AiProvider.LOCAL_AI.badgeName) {
+            "AI: $providerName • $modelId"
+        } else {
+            "AI: $providerName (Tap to configure)"
+        }
+        binding.txtMainActiveProviderPill.text = label
+        val colorRes = when (providerName) {
+            AiProvider.GEMINI.badgeName -> R.color.accent_cyan
+            AiProvider.OPENROUTER.badgeName -> R.color.accent_emerald
+            AiProvider.GROQ.badgeName -> R.color.accent_violet
+            else -> R.color.accent_amber
+        }
+        binding.txtMainActiveProviderPill.setTextColor(ContextCompat.getColor(this, colorRes))
     }
 
     companion object {

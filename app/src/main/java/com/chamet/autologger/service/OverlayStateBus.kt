@@ -29,6 +29,7 @@ data class OverlayServiceState(
     val brainState: AiBrainState = AiBrainState(),
     val lastCaptureTimeFormatted: String? = null,
     val activeProviderBadge: String = "Local AI",
+    val activeModelId: String = "",
     val visionInsightText: String = ""
 )
 

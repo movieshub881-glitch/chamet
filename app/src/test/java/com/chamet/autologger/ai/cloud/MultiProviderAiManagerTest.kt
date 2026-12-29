@@ -15,10 +15,22 @@ import org.junit.Test
 class MultiProviderAiManagerTest {
 
     private class FakeTransport(
+        private val getHandler: (url: String, headers: Map<String, String>) -> HttpTransportResponse = { _, _ ->
+            HttpTransportResponse(404, "", "No GET mock")
+        },
         private val handler: (url: String, headers: Map<String, String>, body: String) -> HttpTransportResponse
     ) : CloudHttpTransport {
         val requestedUrls = mutableListOf<String>()
         val requestedBodies = mutableListOf<String>()
+
+        override suspend fun getJson(
+            url: String,
+            headers: Map<String, String>,
+            timeoutMs: Int
+        ): HttpTransportResponse {
+            requestedUrls.add("GET:$url")
+            return getHandler(url, headers)
+        }
 
         override suspend fun postJson(
             url: String,
@@ -73,7 +85,7 @@ class MultiProviderAiManagerTest {
             nowMillisProvider = { nowMillis }
         )
         val configs = listOf(
-            CloudProviderConfig(AiProvider.GEMINI, true, "gem-key", "gemini-2.5-flash"),
+            CloudProviderConfig(AiProvider.GEMINI, true, "gem-key", "gemini-3.5-flash-lite"),
             CloudProviderConfig(AiProvider.OPENROUTER, true, "or-key", "qwen/qwen2.5-vl-72b-instruct:free"),
             CloudProviderConfig(AiProvider.GROQ, true, "groq-key", "meta-llama/llama-4-scout-17b-16e-instruct")
         )
@@ -123,7 +135,7 @@ class MultiProviderAiManagerTest {
         }
         val manager = MultiProviderAiManager(transport)
         val configs = listOf(
-            CloudProviderConfig(AiProvider.GEMINI, true, "gem-key", "gemini-2.5-flash"),
+            CloudProviderConfig(AiProvider.GEMINI, true, "gem-key", "gemini-3.5-flash-lite"),
             CloudProviderConfig(AiProvider.GROQ, true, "groq-key", "meta-llama/llama-4-scout-17b-16e-instruct")
         )
         val prompts = HybridVisionPromptPayload("sys", "usr")
@@ -192,15 +204,82 @@ class MultiProviderAiManagerTest {
         }
         val manager = MultiProviderAiManager(transport)
 
-        val bad = manager.testProviderConnection(AiProvider.GEMINI, "bad-key", "gemini-2.5-flash")
+        val bad = manager.testProviderConnection(AiProvider.GEMINI, "bad-key", "gemini-3.5-flash-lite")
         assertFalse(bad.success)
         assertEquals(401, bad.httpCode)
         assertTrue(bad.message.contains("401"))
 
-        val ok = manager.testProviderConnection(AiProvider.GEMINI, "good-key", "gemini-2.5-flash")
+        val ok = manager.testProviderConnection(AiProvider.GEMINI, "good-key", "gemini-3.5-flash-lite")
         assertTrue(ok.success)
         assertEquals(200, ok.httpCode)
-        assertTrue(ok.message.contains("Connected OK"))
+        assertTrue(ok.message.contains("Connected"))
+        assertTrue(ok.message.contains("gemini-3.5-flash-lite"))
+    }
+
+    @Test
+    fun `auto-heals retired HTTP 404 model during live race analysis and testProviderConnection`() = runBlocking {
+        val geminiModelsListJson = """
+            {
+              "models": [
+                {
+                  "name": "models/gemini-3.5-flash-lite",
+                  "displayName": "Gemini 3.5 Flash-Lite",
+                  "supportedGenerationMethods": ["generateContent"]
+                },
+                {
+                  "name": "models/gemini-3.6-flash",
+                  "displayName": "Gemini 3.6 Flash",
+                  "supportedGenerationMethods": ["generateContent"]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val transport = FakeTransport(
+            getHandler = { url, _ ->
+                if (url.contains("generativelanguage.googleapis.com/v1beta/models?key=")) {
+                    HttpTransportResponse(200, geminiModelsListJson)
+                } else {
+                    HttpTransportResponse(404, "", "Not mocked")
+                }
+            },
+            handler = { url, _, _ ->
+                when {
+                    url.contains("gemini-2.5-flash:generateContent") -> {
+                        HttpTransportResponse(404, """{"error":{"message":"models/gemini-2.5-flash is not found"}}""", "HTTP 404")
+                    }
+                    url.contains("gemini-3.5-flash-lite:generateContent") -> {
+                        val escaped = MiniJson.stringify(validVisionJson("STOCK", 61.0))
+                        HttpTransportResponse(200, """{"candidates":[{"content":{"parts":[{"text":$escaped}]}}]}""")
+                    }
+                    else -> HttpTransportResponse(500, "", "Unexpected model")
+                }
+            }
+        )
+
+        val manager = MultiProviderAiManager(transport)
+        val testHeal = manager.testProviderConnection(AiProvider.GEMINI, "gem-key", "gemini-2.5-flash")
+        assertTrue(testHeal.success)
+        assertEquals("gemini-3.5-flash-lite", testHeal.finalModel)
+        assertEquals("gemini-2.5-flash", testHeal.autoSwitchedFromModel)
+        assertTrue(testHeal.message.contains("auto-switched to gemini-3.5-flash-lite"))
+
+        val outcome = manager.analyzeRaceWithFallback(
+            prompts = HybridVisionPromptPayload("sys", "usr"),
+            imageBase64Jpeg = "ZmFrZQ==",
+            configs = listOf(CloudProviderConfig(AiProvider.GEMINI, true, "gem-key", "gemini-2.5-flash")),
+            primaryProvider = AiProvider.GEMINI,
+            fallbackTrack = TrackType.HIGH,
+            fallbackSlot = 1,
+            fallbackLineup = listOf(VehicleType.STOCK, VehicleType.CAR, VehicleType.SUV)
+        )
+
+        assertTrue(outcome is HybridCloudOutcome.CloudSuccess)
+        val healed = outcome as HybridCloudOutcome.CloudSuccess
+        assertEquals(AiProvider.GEMINI, healed.provider)
+        assertEquals("gemini-3.5-flash-lite", healed.modelUsed)
+        assertEquals("gemini-2.5-flash", healed.autoHealedFromModel)
+        assertTrue(healed.statusNote!!.contains("gemini-2.5-flash retired"))
     }
 
     @Test
@@ -225,10 +304,12 @@ class MultiProviderAiManagerTest {
             cloudPrediction = cloudPred,
             providerBadgeName = AiProvider.GEMINI.badgeName,
             history = emptyList(),
-            brainState = AiBrainState()
+            brainState = AiBrainState(),
+            providerModel = "gemini-3.5-flash-lite"
         )
         assertNotNull(merged)
         assertEquals("Gemini", merged!!.prediction!!.providerName)
+        assertEquals("gemini-3.5-flash-lite", merged.prediction!!.providerModel)
         assertEquals("HIGH", merged.prediction!!.confidenceLabel)
         assertEquals(VehicleType.STOCK, merged.prediction!!.topPick!!.vehicle)
 

@@ -10,7 +10,7 @@ enum class AiProvider(
         id = "GEMINI",
         badgeName = "Gemini",
         displayTitle = "Google Gemini API",
-        defaultModel = "gemini-2.5-flash"
+        defaultModel = "gemini-3.5-flash-lite"
     ),
     OPENROUTER(
         id = "OPENROUTER",
@@ -32,6 +32,25 @@ enum class AiProvider(
     );
 
     companion object {
+        val GEMINI_RECOMMENDED_MODELS = listOf(
+            "gemini-3.5-flash-lite",
+            "gemini-3.6-flash",
+            "gemini-3.8-flash",
+            "gemini-helium"
+        )
+
+        val DEPRECATED_GEMINI_MODELS = setOf(
+            "gemini-2.5-flash",
+            "gemini-2.0-flash",
+            "gemini-2.5-flash-lite",
+            "gemini-2.5-lite",
+            "gemini-2.0-flash-lite",
+            "gemini-1.5-flash",
+            "gemini-1.5-pro",
+            "gemini-pro",
+            "gemini-pro-vision"
+        )
+
         fun fromId(rawId: String?): AiProvider {
             return entries.firstOrNull { it.id.equals(rawId, ignoreCase = true) } ?: GEMINI
         }

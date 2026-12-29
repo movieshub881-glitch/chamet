@@ -341,6 +341,25 @@ object RaceLogImporter {
                     round.hitMissStatus
                 } else {
                     hitMiss
+                },
+                councilAgreement = round.councilAgreement.ifBlank { "1/1 Local" },
+                councilSummary = round.councilSummary,
+                memberOutcomes = if (round.memberOutcomes.isNotEmpty()) {
+                    round.memberOutcomes
+                } else if (topPick != null) {
+                    listOf(
+                        com.chamet.autologger.domain.model.CouncilMemberRoundOutcome(
+                            providerId = com.chamet.autologger.ai.cloud.AiProvider.LOCAL_AI.id,
+                            providerLabel = com.chamet.autologger.ai.cloud.AiProvider.LOCAL_AI.shortLabel,
+                            modelId = com.chamet.autologger.ai.cloud.AiProvider.LOCAL_AI.defaultModel,
+                            pickedVehicle = topPick.vehicle,
+                            pickedPercent = topPick.winProbabilityPercent,
+                            statusLabel = "ACTIVE",
+                            hitMissStatus = hitMiss
+                        )
+                    )
+                } else {
+                    emptyList()
                 }
             )
             trainedRounds.add(enrichedRound)
@@ -359,7 +378,7 @@ object RaceLogImporter {
     }
 
     /**
-     * Groups multi-line app export blocks (`Round #N ... \n Lineup: ... \n AI Pick: ...`)
+     * Groups multi-line app export blocks (`Round #N ... \n Lineup: ... \n Final Consensus: ...`)
      * into single logical strings while ignoring header/divider banners.
      */
     internal fun collapseLogicalRecords(lines: List<String>): List<String> {
@@ -389,6 +408,9 @@ object RaceLogImporter {
                 lower.startsWith("lineup:") ||
                     lower.startsWith("actual winner:") ||
                     lower.startsWith("ai pick:") ||
+                    lower.startsWith("final consensus:") ||
+                    lower.startsWith("verdict:") ||
+                    lower.startsWith("ai picks:") ||
                     lower.startsWith("probabilities:")
                 )
 
@@ -396,7 +418,12 @@ object RaceLogImporter {
                 flushCurrent()
                 currentMultiLine = StringBuilder(line)
             } else if (isContinuation) {
-                if (!lower.startsWith("ai pick:") && !lower.startsWith("probabilities:")) {
+                if (!lower.startsWith("ai pick:") &&
+                    !lower.startsWith("final consensus:") &&
+                    !lower.startsWith("verdict:") &&
+                    !lower.startsWith("ai picks:") &&
+                    !lower.startsWith("probabilities:")
+                ) {
                     currentMultiLine?.append(" | ")?.append(line)
                 }
             } else {
@@ -413,8 +440,12 @@ object RaceLogImporter {
         val lower = trimmedLine.lowercase(Locale.US)
         if (lower.startsWith("total rounds:") ||
             lower.startsWith("learned weights:") ||
+            lower.startsWith("council accuracy:") ||
             lower.startsWith("chamet auto logger") ||
             lower.startsWith("ai pick:") ||
+            lower.startsWith("final consensus:") ||
+            lower.startsWith("verdict:") ||
+            lower.startsWith("ai picks:") ||
             lower.startsWith("probabilities:")
         ) {
             return true

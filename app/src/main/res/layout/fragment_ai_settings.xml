@@ -29,7 +29,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="Hybrid Vision + Text AI Engine"
+                    android:text="Multi-AI Council &amp; Cloud Vision API"
                     android:textColor="@color/text_primary"
                     android:textSize="16sp"
                     android:textStyle="bold" />
@@ -38,7 +38,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
-                    android:text="Sends masked 720px screenshot + OCR + Room DB history for Vision reasoning, auto-healing retired 404 models and falling back on 429 down to Local AI."
+                    android:text="Runs Local Adaptive AI + all enabled Cloud AIs concurrently in parallel, weighting consensus by historical provider accuracy while gracefully handling 404/429 limits."
                     android:textColor="@color/text_secondary"
                     android:textSize="12sp" />
 
@@ -48,7 +48,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
                     android:checked="true"
-                    android:text="Enable Cloud Vision + Stats Hybrid AI"
+                    android:text="Enable Parallel Multi-AI Council (Cloud + Local)"
                     android:textColor="@color/text_primary"
                     android:textSize="13sp" />
 
@@ -56,7 +56,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="6dp"
-                    android:text="PRIMARY AI PROVIDER"
+                    android:text="COUNCIL EXECUTION MODE / FALLBACK PRIORITY"
                     android:textColor="@color/text_secondary"
                     android:textSize="11sp"
                     android:textStyle="bold" />
@@ -74,9 +74,19 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
                     android:fontFamily="monospace"
-                    android:text="Chain: Local AI"
+                    android:text="Council Seats: Local AI"
                     android:textColor="@color/accent_cyan"
                     android:textSize="11sp" />
+
+                <TextView
+                    android:id="@+id/txtCouncilAccuracySummary"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:fontFamily="monospace"
+                    android:text="Live Accuracy: Local -- | Gemini -- | OpenRouter -- | Groq --"
+                    android:textColor="@color/accent_emerald"
+                    android:textSize="10.5sp" />
 
                 <TextView
                     android:layout_width="match_parent"
@@ -303,6 +313,16 @@
                     android:text="Not tested"
                     android:textColor="@color/text_secondary"
                     android:textSize="11sp" />
+
+                <TextView
+                    android:id="@+id/txtGeminiAccuracy"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="3dp"
+                    android:text="Chamet Race Accuracy: -- (0 eval)"
+                    android:textColor="@color/accent_emerald"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
@@ -503,6 +523,16 @@
                     android:text="Not tested"
                     android:textColor="@color/text_secondary"
                     android:textSize="11sp" />
+
+                <TextView
+                    android:id="@+id/txtOpenRouterAccuracy"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="3dp"
+                    android:text="Chamet Race Accuracy: -- (0 eval)"
+                    android:textColor="@color/accent_emerald"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
@@ -691,6 +721,16 @@
                     android:text="Not tested"
                     android:textColor="@color/text_secondary"
                     android:textSize="11sp" />
+
+                <TextView
+                    android:id="@+id/txtGroqAccuracy"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="3dp"
+                    android:text="Chamet Race Accuracy: -- (0 eval)"
+                    android:textColor="@color/accent_emerald"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 

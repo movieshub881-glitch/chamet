@@ -5,6 +5,10 @@
         android:icon="@drawable/ic_radar_bubble"
         android:title="@string/tab_dashboard" />
     <item
+        android:id="@+id/nav_council"
+        android:icon="@drawable/ic_council"
+        android:title="@string/tab_council" />
+    <item
         android:id="@+id/nav_history"
         android:icon="@drawable/ic_history_list"
         android:title="@string/tab_history" />

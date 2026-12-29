@@ -51,6 +51,16 @@ data class AiBrainState(
     private fun fmt(v: Double): String = String.format(Locale.US, "%.1f%%", v)
 }
 
+data class CouncilMemberRoundOutcome(
+    val providerId: String,
+    val providerLabel: String,
+    val modelId: String = "",
+    val pickedVehicle: VehicleType? = null,
+    val pickedPercent: Double = 0.0,
+    val statusLabel: String = "ACTIVE",
+    val hitMissStatus: String = "N/A"
+)
+
 data class RaceRound(
     val id: Long = 0L,
     val timestampMillis: Long,
@@ -64,7 +74,10 @@ data class RaceRound(
     val predictedWinner: VehicleType? = null,
     val predictedWinPercent: Double? = null,
     val predictionDetails: String = "",
-    val hitMissStatus: String = "N/A"
+    val hitMissStatus: String = "N/A",
+    val councilAgreement: String = "",
+    val councilSummary: String = "",
+    val memberOutcomes: List<CouncilMemberRoundOutcome> = emptyList()
 ) {
     val lineup: List<VehicleType>
         get() = listOf(vehicle1, vehicle2, vehicle3)
@@ -78,19 +91,42 @@ data class RaceRound(
             append("$roundLabel | $formattedTimestamp | Track: ${trackType.name} Slot $trackSlot | Status: $hitMissStatus\n")
             append("  Lineup: 1.${vehicle1.name}, 2.${vehicle2.name}, 3.${vehicle3.name} | Actual Winner: ${winner.name}\n")
             if (predictedWinner != null && predictedWinPercent != null) {
+                val agreeTag = if (councilAgreement.isNotBlank()) " [$councilAgreement]" else ""
                 append(
                     String.format(
                         Locale.US,
-                        "  AI Pick: %s (%.1f%%)",
+                        "  Final Consensus: %s (%.1f%%)%s",
                         predictedWinner.name,
-                        predictedWinPercent
+                        predictedWinPercent,
+                        agreeTag
                     )
                 )
                 if (predictionDetails.isNotBlank()) {
                     append(" | Probabilities: $predictionDetails")
                 }
+                append("\n")
             } else if (predictionDetails.isNotBlank()) {
-                append("  Probabilities: $predictionDetails")
+                append("  Probabilities: $predictionDetails\n")
+            }
+            if (councilSummary.isNotBlank()) {
+                append("  Verdict: $councilSummary\n")
+            }
+            if (memberOutcomes.isNotEmpty()) {
+                val picksSummary = memberOutcomes.joinToString(" | ") { member ->
+                    if (member.pickedVehicle != null) {
+                        String.format(
+                            Locale.US,
+                            "%s: %s (%.0f%%) %s",
+                            member.providerLabel,
+                            member.pickedVehicle.name,
+                            member.pickedPercent,
+                            member.hitMissStatus
+                        )
+                    } else {
+                        "${member.providerLabel}: Offline/Limit"
+                    }
+                }
+                append("  AI Picks: $picksSummary")
             }
         }.trimEnd()
     }

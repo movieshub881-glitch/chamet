@@ -2,7 +2,11 @@ package com.chamet.autologger.ocr
 
 import com.chamet.autologger.ai.AiPredictionResult
 import com.chamet.autologger.ai.AiScoringEngine
+import com.chamet.autologger.ai.cloud.AiProvider
+import com.chamet.autologger.ai.council.CouncilAnalysisSnapshot
+import com.chamet.autologger.ai.council.CouncilMemberStatus
 import com.chamet.autologger.domain.model.AiBrainState
+import com.chamet.autologger.domain.model.CouncilMemberRoundOutcome
 import com.chamet.autologger.domain.model.RaceRound
 import com.chamet.autologger.domain.model.TrackType
 import com.chamet.autologger.domain.model.VehicleType
@@ -32,7 +36,8 @@ data class SessionFrameUpdate(
     val ocrConfidencePercent: Int,
     val consensusInfo: String,
     val rawOcrDebugText: String,
-    val cleanedOcrDebugText: String
+    val cleanedOcrDebugText: String,
+    val councilSnapshot: CouncilAnalysisSnapshot? = null
 )
 
 class RaceSessionTracker(
@@ -40,6 +45,7 @@ class RaceSessionTracker(
     private val consensusBuffer: OcrConsensusBuffer = OcrConsensusBuffer(requiredConsecutiveFrames = 2)
 ) {
     private var lastPrediction: AiPredictionResult? = null
+    private var lastCouncilSnapshot: CouncilAnalysisSnapshot? = null
     private var lastLoggedSignature: String? = null
     private var lastLoggedAtMillis: Long = 0L
     private var nonWinnerFramesSinceLog: Int = 0
@@ -177,14 +183,30 @@ class RaceSessionTracker(
         val lineup = currentLineup
         val consensusLabel = buildConsensusInfo(consensus)
 
+        val resolvedPreSlot = (slot ?: 1).coerceIn(1, 3)
+        val matchingCouncil = if (track != null && lineup.size == 3) {
+            lastCouncilSnapshot?.takeIf {
+                it.trackType == track &&
+                    it.trackSlot == resolvedPreSlot &&
+                    it.lineup.toSet() == lineup.toSet()
+            }
+        } else {
+            null
+        }
+
         var prediction = if (track != null && lineup.size == 3) {
-            aiEngine.predict(
-                trackType = track,
-                trackSlot = slot ?: 1,
-                candidates = lineup,
-                history = history,
-                brainState = brainState
-            ).also { lastPrediction = it }
+            if (matchingCouncil != null && lastPrediction != null) {
+                lastPrediction
+            } else {
+                lastCouncilSnapshot = null
+                aiEngine.predict(
+                    trackType = track,
+                    trackSlot = resolvedPreSlot,
+                    candidates = lineup,
+                    history = history,
+                    brainState = brainState
+                ).also { lastPrediction = it }
+            }
         } else {
             null
         }
@@ -194,7 +216,11 @@ class RaceSessionTracker(
             return when {
                 prediction != null -> SessionFrameUpdate(
                     status = FrameStatus.LIVE_PREDICTION_READY,
-                    statusMessage = "AI Ready • ${track!!.name}-${slot ?: "?"}",
+                    statusMessage = if (matchingCouncil != null) {
+                        "${matchingCouncil.consensus.agreementShortLabel} • ${track!!.name}-${slot ?: "?"}"
+                    } else {
+                        "AI Ready • ${track!!.name}-${slot ?: "?"}"
+                    },
                     activeTrack = track,
                     activeSlot = slot,
                     activeLineup = lineup,
@@ -205,7 +231,8 @@ class RaceSessionTracker(
                     ocrConfidencePercent = consensus.confidencePercent,
                     consensusInfo = consensusLabel,
                     rawOcrDebugText = frame.rawText,
-                    cleanedOcrDebugText = frame.debugSummary
+                    cleanedOcrDebugText = frame.debugSummary,
+                    councilSnapshot = matchingCouncil
                 )
                 hasUnconfirmedCandidate -> SessionFrameUpdate(
                     status = FrameStatus.PENDING_CONSENSUS,
@@ -220,7 +247,8 @@ class RaceSessionTracker(
                     ocrConfidencePercent = consensus.confidencePercent,
                     consensusInfo = consensusLabel,
                     rawOcrDebugText = frame.rawText,
-                    cleanedOcrDebugText = frame.debugSummary
+                    cleanedOcrDebugText = frame.debugSummary,
+                    councilSnapshot = matchingCouncil
                 )
                 else -> SessionFrameUpdate(
                     status = FrameStatus.NO_RACE_DETECTED,
@@ -235,7 +263,8 @@ class RaceSessionTracker(
                     ocrConfidencePercent = consensus.confidencePercent,
                     consensusInfo = consensusLabel,
                     rawOcrDebugText = frame.rawText,
-                    cleanedOcrDebugText = frame.debugSummary
+                    cleanedOcrDebugText = frame.debugSummary,
+                    councilSnapshot = matchingCouncil
                 )
             }
         }
@@ -260,7 +289,8 @@ class RaceSessionTracker(
                 ocrConfidencePercent = consensus.confidencePercent,
                 consensusInfo = consensusLabel,
                 rawOcrDebugText = frame.rawText,
-                cleanedOcrDebugText = frame.debugSummary
+                cleanedOcrDebugText = frame.debugSummary,
+                councilSnapshot = lastCouncilSnapshot
             )
         }
 
@@ -308,6 +338,7 @@ class RaceSessionTracker(
         }
 
         lastLoggedSignature = null
+        lastCouncilSnapshot = null
 
         val activeT = currentTrack
         val activeS = currentSlot
@@ -342,7 +373,8 @@ class RaceSessionTracker(
             ocrConfidencePercent = 100,
             consensusInfo = "MANUAL",
             rawOcrDebugText = "",
-            cleanedOcrDebugText = "Manual: ${activeT?.name ?: "--"}-${activeS ?: "?"} | ${activeL.joinToString(",") { it.name }}"
+            cleanedOcrDebugText = "Manual: ${activeT?.name ?: "--"}-${activeS ?: "?"} | ${activeL.joinToString(",") { it.name }}",
+            councilSnapshot = null
         )
     }
 
@@ -454,6 +486,104 @@ class RaceSessionTracker(
         )
     }
 
+    /**
+     * Merges a live (progressive or settled) Multi-AI Council snapshot into the active session.
+     * Preserves all 6 Local Adaptive AI factor scores on each candidate so AI brain online weight
+     * nudging remains intact when the winner is logged.
+     */
+    fun applyCouncilSnapshot(
+        snapshot: CouncilAnalysisSnapshot,
+        statusNote: String? = null
+    ): SessionFrameUpdate? {
+        if (roundJustCompleted) return null
+
+        val targetTrack = currentTrack ?: snapshot.trackType
+        val targetSlot = (currentSlot ?: snapshot.trackSlot).coerceIn(1, 3)
+        val targetLineup = when {
+            currentLineup.size == 3 -> currentLineup
+            snapshot.lineup.size == 3 -> snapshot.lineup
+            else -> return null
+        }
+
+        if (currentTrack == null || currentSlot == null || currentLineup.size < 3) {
+            consensusBuffer.applyManualOverride(
+                track = targetTrack.takeIf { currentTrack == null },
+                slot = targetSlot.takeIf { currentSlot == null },
+                lineup = targetLineup.takeIf { currentLineup.size < 3 }
+            )
+            currentTrack = targetTrack
+            currentSlot = targetSlot
+            currentLineup = targetLineup
+        }
+
+        val localBaseline = snapshot.localBaseline
+        val consensus = snapshot.consensus
+        val mergedVehicles = localBaseline.predictions.map { basePred ->
+            val blendedPct = consensus.blendedProbabilities[basePred.vehicle]
+                ?: basePred.winProbabilityPercent
+            basePred.copy(winProbabilityPercent = blendedPct)
+        }.sortedByDescending { it.winProbabilityPercent }
+
+        val topAdjusted = if (mergedVehicles.firstOrNull()?.vehicle != consensus.finalPick) {
+            val winnerItem = mergedVehicles.firstOrNull { it.vehicle == consensus.finalPick }
+            val topItem = mergedVehicles.firstOrNull()
+            if (winnerItem != null && topItem != null &&
+                kotlin.math.abs(winnerItem.winProbabilityPercent - topItem.winProbabilityPercent) < 0.05
+            ) {
+                listOf(winnerItem) + mergedVehicles.filter { it.vehicle != winnerItem.vehicle }
+            } else {
+                mergedVehicles
+            }
+        } else {
+            mergedVehicles
+        }
+
+        val providerTitle = if (consensus.activeResponderCount > 1) {
+            "Council (${consensus.activeResponderCount}/4)"
+        } else {
+            snapshot.members.firstOrNull { it.status == CouncilMemberStatus.ACTIVE }?.provider?.badgeName
+                ?: AiProvider.LOCAL_AI.badgeName
+        }
+
+        val mergedResult = localBaseline.copy(
+            predictions = topAdjusted,
+            confidenceLabel = consensus.confidenceTier,
+            providerName = providerTitle,
+            providerModel = "",
+            visionReason = consensus.summaryLine,
+            agreementBadge = consensus.consensusBadge
+        ).also { lastPrediction = it }
+
+        lastCouncilSnapshot = snapshot
+
+        val headlineStatus = when {
+            !statusNote.isNullOrBlank() -> statusNote
+            snapshot.isSettled -> "Council (${consensus.agreementShortLabel}) • ${targetTrack.name}-$targetSlot"
+            else -> "Council Thinking • ${targetTrack.name}-$targetSlot"
+        }
+
+        return SessionFrameUpdate(
+            status = FrameStatus.LIVE_PREDICTION_READY,
+            statusMessage = headlineStatus,
+            activeTrack = targetTrack,
+            activeSlot = targetSlot,
+            activeLineup = targetLineup,
+            detectedWinner = null,
+            prediction = mergedResult,
+            loggedRound = null,
+            updatedBrainState = null,
+            ocrConfidencePercent = 100,
+            consensusInfo = consensus.consensusBadge,
+            rawOcrDebugText = "",
+            cleanedOcrDebugText = "${consensus.consensusBadge}: ${targetTrack.name}-$targetSlot | ${
+                topAdjusted.joinToString(", ") {
+                    "${it.vehicle.name}=${String.format(Locale.US, "%.0f%%", it.winProbabilityPercent)}"
+                }
+            }",
+            councilSnapshot = snapshot
+        )
+    }
+
     fun logManualWinner(
         winner: VehicleType,
         history: List<RaceRound>,
@@ -503,6 +633,11 @@ class RaceSessionTracker(
         nowMillis: Long
     ): SessionFrameUpdate {
         val signature = "${track.name}-$slot-${lineup.joinToString(",") { it.name }}-${winner.name}"
+        val matchingCouncil = lastCouncilSnapshot?.takeIf {
+            it.trackType == track &&
+                it.trackSlot == slot &&
+                it.lineup.toSet() == lineup.toSet()
+        }
 
         val isDuplicateOcr = if (isManualQuickSave) {
             signature == lastQuickSaveSignature && (nowMillis - lastQuickSaveAtMillis) < QUICK_SAVE_DEBOUNCE_MS
@@ -525,7 +660,8 @@ class RaceSessionTracker(
                 ocrConfidencePercent = consensusPercent,
                 consensusInfo = consensusInfo,
                 rawOcrDebugText = rawText,
-                cleanedOcrDebugText = cleanedText
+                cleanedOcrDebugText = cleanedText,
+                councilSnapshot = matchingCouncil
             )
         }
 
@@ -557,6 +693,17 @@ class RaceSessionTracker(
             else -> "MISS"
         }
 
+        val memberOutcomes = buildMemberOutcomesForRound(
+            matchingCouncil = matchingCouncil,
+            prediction = prediction,
+            winner = winner
+        )
+        val councilAgreement = matchingCouncil?.consensus?.consensusBadge
+            ?: prediction?.agreementBadge?.takeIf { it.isNotBlank() }
+            ?: if (topPick != null) "1/1 Local • ${prediction.confidenceLabel}" else ""
+        val councilSummary = matchingCouncil?.consensus?.summaryLine
+            ?: prediction?.visionReason.orEmpty()
+
         val newRound = RaceRound(
             timestampMillis = nowMillis,
             formattedTimestamp = formattedTime,
@@ -569,7 +716,10 @@ class RaceSessionTracker(
             predictedWinner = topPick?.vehicle,
             predictedWinPercent = topPick?.winProbabilityPercent,
             predictionDetails = predictionDetails,
-            hitMissStatus = hitMissStatus
+            hitMissStatus = hitMissStatus,
+            councilAgreement = councilAgreement,
+            councilSummary = councilSummary,
+            memberOutcomes = memberOutcomes
         )
 
         lastLoggedSignature = signature
@@ -577,6 +727,7 @@ class RaceSessionTracker(
         nonWinnerFramesSinceLog = 0
         roundJustCompleted = true
         hasLeftLoggedFinishScreen = false
+        lastCouncilSnapshot = null
         if (isManualQuickSave) {
             lastQuickSaveSignature = signature
             lastQuickSaveAtMillis = nowMillis
@@ -595,7 +746,66 @@ class RaceSessionTracker(
             ocrConfidencePercent = consensusPercent,
             consensusInfo = consensusInfo,
             rawOcrDebugText = rawText,
-            cleanedOcrDebugText = cleanedText
+            cleanedOcrDebugText = cleanedText,
+            councilSnapshot = matchingCouncil
+        )
+    }
+
+    private fun buildMemberOutcomesForRound(
+        matchingCouncil: CouncilAnalysisSnapshot?,
+        prediction: AiPredictionResult?,
+        winner: VehicleType
+    ): List<CouncilMemberRoundOutcome> {
+        if (matchingCouncil != null) {
+            val outcomes = mutableListOf<CouncilMemberRoundOutcome>()
+            for (member in matchingCouncil.members) {
+                if (member.status == CouncilMemberStatus.DISABLED ||
+                    member.status == CouncilMemberStatus.UNCONFIGURED
+                ) {
+                    continue
+                }
+                if (member.status == CouncilMemberStatus.ACTIVE && member.topPick != null) {
+                    val pct = member.probabilities[member.topPick] ?: 0.0
+                    val status = if (member.topPick == winner) "HIT" else "MISS"
+                    outcomes.add(
+                        CouncilMemberRoundOutcome(
+                            providerId = member.provider.id,
+                            providerLabel = member.provider.shortLabel,
+                            modelId = member.modelId,
+                            pickedVehicle = member.topPick,
+                            pickedPercent = pct,
+                            statusLabel = "ACTIVE",
+                            hitMissStatus = status
+                        )
+                    )
+                } else {
+                    outcomes.add(
+                        CouncilMemberRoundOutcome(
+                            providerId = member.provider.id,
+                            providerLabel = member.provider.shortLabel,
+                            modelId = member.modelId,
+                            pickedVehicle = null,
+                            pickedPercent = 0.0,
+                            statusLabel = member.status.name,
+                            hitMissStatus = "OFFLINE"
+                        )
+                    )
+                }
+            }
+            if (outcomes.isNotEmpty()) return outcomes
+        }
+
+        val fallbackPick = prediction?.topPick ?: return emptyList()
+        return listOf(
+            CouncilMemberRoundOutcome(
+                providerId = AiProvider.LOCAL_AI.id,
+                providerLabel = AiProvider.LOCAL_AI.shortLabel,
+                modelId = AiProvider.LOCAL_AI.defaultModel,
+                pickedVehicle = fallbackPick.vehicle,
+                pickedPercent = fallbackPick.winProbabilityPercent,
+                statusLabel = "ACTIVE",
+                hitMissStatus = if (fallbackPick.vehicle == winner) "HIT" else "MISS"
+            )
         )
     }
 
@@ -605,6 +815,7 @@ class RaceSessionTracker(
         currentSlot = null
         currentLineup = emptyList()
         lastPrediction = null
+        lastCouncilSnapshot = null
         lastLoggedSignature = null
         lastLoggedAtMillis = 0L
         nonWinnerFramesSinceLog = 0

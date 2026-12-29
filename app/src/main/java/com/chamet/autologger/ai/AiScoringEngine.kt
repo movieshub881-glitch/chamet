@@ -42,7 +42,8 @@ data class AiPredictionResult(
     val confidenceLabel: String,
     val providerName: String = "Local AI",
     val providerModel: String = "",
-    val visionReason: String = ""
+    val visionReason: String = "",
+    val agreementBadge: String = ""
 ) {
     val topPick: VehiclePrediction? get() = predictions.firstOrNull()
 }

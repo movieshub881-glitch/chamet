@@ -1,6 +1,7 @@
 package com.chamet.autologger.data.importdata
 
 import com.chamet.autologger.domain.model.AiBrainState
+import com.chamet.autologger.domain.model.CouncilMemberRoundOutcome
 import com.chamet.autologger.domain.model.RaceRound
 import com.chamet.autologger.domain.model.TrackType
 import com.chamet.autologger.domain.model.VehicleType
@@ -30,7 +31,7 @@ sealed class BackupParseResult {
 object BackupJsonCodec {
 
     const val BACKUP_FORMAT = "chamet_auto_logger_backup"
-    const val SCHEMA_VERSION = 1
+    const val SCHEMA_VERSION = 2
 
     private val DISPLAY_TIME_FORMATTER: DateTimeFormatter =
         DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", Locale.US)
@@ -81,7 +82,12 @@ object BackupJsonCodec {
                     appendJsonField("predictedWinner", r.predictedWinner?.name, indent = 6, comma = true)
                     appendJsonField("predictedWinPercent", r.predictedWinPercent, indent = 6, comma = true)
                     appendJsonField("predictionDetails", r.predictionDetails, indent = 6, comma = true)
-                    appendJsonField("hitMissStatus", r.hitMissStatus, indent = 6, comma = false)
+                    appendJsonField("hitMissStatus", r.hitMissStatus, indent = 6, comma = true)
+                    appendJsonField("councilAgreement", r.councilAgreement, indent = 6, comma = true)
+                    appendJsonField("councilSummary", r.councilSummary, indent = 6, comma = true)
+                    append("      \"memberOutcomes\": ")
+                    appendMemberOutcomesArray(r.memberOutcomes)
+                    append("\n")
                     append("    }$trailingComma\n")
                 }
                 append("  ]\n")
@@ -241,6 +247,10 @@ object BackupJsonCodec {
                 "N/A"
             }
 
+        val councilAgreement = map["councilAgreement"]?.toString().orEmpty()
+        val councilSummary = map["councilSummary"]?.toString().orEmpty()
+        val memberOutcomes = parseMemberOutcomes(map["memberOutcomes"])
+
         return RaceRound(
             id = 0L,
             timestampMillis = parsedTs,
@@ -254,8 +264,61 @@ object BackupJsonCodec {
             predictedWinner = predictedWinner,
             predictedWinPercent = predictedWinPercent,
             predictionDetails = predictionDetails,
-            hitMissStatus = hitMissStatus
+            hitMissStatus = hitMissStatus,
+            councilAgreement = councilAgreement,
+            councilSummary = councilSummary,
+            memberOutcomes = memberOutcomes
         )
+    }
+
+    private fun parseMemberOutcomes(raw: Any?): List<CouncilMemberRoundOutcome> {
+        val list = raw as? List<*> ?: return emptyList()
+        return list.mapNotNull { entry ->
+            val m = entry as? Map<*, *> ?: return@mapNotNull null
+            val providerId = m["providerId"]?.toString()?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val providerLabel = m["providerLabel"]?.toString()?.ifBlank { providerId } ?: providerId
+            val modelId = m["modelId"]?.toString().orEmpty()
+            val pickedVehicle = m["pickedVehicle"]?.toString()?.takeIf { it.isNotBlank() && it != "null" }
+                ?.let { resolveVehicleType(it) }
+            val pickedPercent = m["pickedPercent"].asDoubleOrNull() ?: 0.0
+            val statusLabel = m["statusLabel"]?.toString()?.ifBlank { "ACTIVE" } ?: "ACTIVE"
+            val hitMissStatus = m["hitMissStatus"]?.toString()?.ifBlank { "N/A" } ?: "N/A"
+            CouncilMemberRoundOutcome(
+                providerId = providerId,
+                providerLabel = providerLabel,
+                modelId = modelId,
+                pickedVehicle = pickedVehicle,
+                pickedPercent = pickedPercent,
+                statusLabel = statusLabel,
+                hitMissStatus = hitMissStatus
+            )
+        }
+    }
+
+    private fun StringBuilder.appendMemberOutcomesArray(outcomes: List<CouncilMemberRoundOutcome>) {
+        if (outcomes.isEmpty()) {
+            append("[]")
+            return
+        }
+        append("[\n")
+        outcomes.forEachIndexed { idx, item ->
+            val comma = if (idx < outcomes.lastIndex) "," else ""
+            append("        { ")
+            append("\"providerId\": \""); appendEscapedJson(item.providerId); append("\", ")
+            append("\"providerLabel\": \""); appendEscapedJson(item.providerLabel); append("\", ")
+            append("\"modelId\": \""); appendEscapedJson(item.modelId); append("\", ")
+            val pickVal = item.pickedVehicle?.name
+            if (pickVal != null) {
+                append("\"pickedVehicle\": \""); appendEscapedJson(pickVal); append("\", ")
+            } else {
+                append("\"pickedVehicle\": null, ")
+            }
+            append("\"pickedPercent\": ").append(item.pickedPercent).append(", ")
+            append("\"statusLabel\": \""); appendEscapedJson(item.statusLabel); append("\", ")
+            append("\"hitMissStatus\": \""); appendEscapedJson(item.hitMissStatus); append("\"")
+            append(" }$comma\n")
+        }
+        append("      ]")
     }
 
     private fun resolveTrackType(raw: String): TrackType? {

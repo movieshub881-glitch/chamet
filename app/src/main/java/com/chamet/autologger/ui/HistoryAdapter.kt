@@ -38,11 +38,17 @@ class HistoryAdapter(
             binding.txtItemCopyableLine.text = round.toCopyableText(rowNumber = roundNumber)
 
             val aiText = if (round.predictedWinner != null && round.predictedWinPercent != null) {
+                val agreePart = if (round.councilAgreement.isNotBlank()) {
+                    " [${round.councilAgreement}]"
+                } else {
+                    ""
+                }
                 String.format(
                     Locale.US,
-                    "AI Pick: %s (%.1f%%) • %s",
+                    "Final: %s (%.1f%%)%s • %s",
                     round.predictedWinner.name,
                     round.predictedWinPercent,
+                    agreePart,
                     round.hitMissStatus
                 )
             } else {

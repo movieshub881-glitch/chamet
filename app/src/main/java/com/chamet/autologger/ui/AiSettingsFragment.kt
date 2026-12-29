@@ -15,16 +15,24 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.Fragment
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.chamet.autologger.ChametAutoLoggerApp
 import com.chamet.autologger.R
 import com.chamet.autologger.ai.cloud.AiProvider
 import com.chamet.autologger.ai.cloud.CloudProviderConfig
+import com.chamet.autologger.ai.council.CouncilConsensusEngine
+import com.chamet.autologger.ai.council.ProviderAccuracyStat
 import com.chamet.autologger.databinding.FragmentAiSettingsBinding
 import com.chamet.autologger.service.OverlayStateBus
 import com.google.android.material.snackbar.Snackbar
 import com.google.android.material.textfield.TextInputEditText
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.Locale
 
 class AiSettingsFragment : Fragment() {
 
@@ -59,6 +67,7 @@ class AiSettingsFragment : Fragment() {
         loadSavedSettings()
         setupListeners()
         updateFallbackChainPreview()
+        observePerAiAccuracy()
     }
 
     override fun onDestroyView() {
@@ -528,6 +537,73 @@ class AiSettingsFragment : Fragment() {
         updateFallbackChainPreview()
     }
 
+    private fun observePerAiAccuracy() {
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                combine(
+                    app.repository.observeAllRounds(),
+                    app.repository.observeAiBrainState()
+                ) { rounds, brain ->
+                    withContext(Dispatchers.Default) {
+                        CouncilConsensusEngine.computePerAiAccuracy(rounds, brain)
+                    }
+                }.collect { stats ->
+                    bindProviderAccuracyStats(stats)
+                }
+            }
+        }
+    }
+
+    private fun bindProviderAccuracyStats(stats: Map<AiProvider, ProviderAccuracyStat>) {
+        val ctx = context ?: return
+        fun formatChip(stat: ProviderAccuracyStat?): String = if (stat != null && stat.hasData) {
+            String.format(
+                Locale.US,
+                "%s %.1f%% (%d/%d)",
+                stat.provider.shortLabel,
+                stat.accuracyPercent,
+                stat.correctCount,
+                stat.evaluatedCount
+            )
+        } else {
+            "${stat?.provider?.shortLabel ?: ""} --"
+        }
+
+        binding.txtCouncilAccuracySummary.text = "Live Accuracy: " + listOf(
+            AiProvider.LOCAL_AI,
+            AiProvider.GEMINI,
+            AiProvider.OPENROUTER,
+            AiProvider.GROQ
+        ).joinToString(" | ") { formatChip(stats[it]) }
+
+        fun bindCardAcc(view: TextView, provider: AiProvider) {
+            val s = stats[provider]
+            if (s != null && s.hasData) {
+                view.text = String.format(
+                    Locale.US,
+                    "Chamet Race Accuracy: %.1f%% (%d/%d HITs) • Streak: %d",
+                    s.accuracyPercent,
+                    s.correctCount,
+                    s.evaluatedCount,
+                    s.currentStreak
+                )
+                val color = when {
+                    s.accuracyPercent >= 55.0 -> R.color.accent_emerald
+                    s.accuracyPercent >= 35.0 -> R.color.accent_amber
+                    else -> R.color.accent_rose
+                }
+                view.setTextColor(ContextCompat.getColor(ctx, color))
+            } else {
+                view.text = "Chamet Race Accuracy: -- (0 evaluated rounds)"
+                view.setTextColor(ContextCompat.getColor(ctx, R.color.text_muted))
+            }
+        }
+
+        bindCardAcc(binding.txtGeminiAccuracy, AiProvider.GEMINI)
+        bindCardAcc(binding.txtOpenRouterAccuracy, AiProvider.OPENROUTER)
+        bindCardAcc(binding.txtGroqAccuracy, AiProvider.GROQ)
+    }
+
     private fun syncTopAndOverlayBadges() {
         val prefs = app.preferences
         val primary = AiProvider.fromId(prefs.primaryAiProviderId)
@@ -545,9 +621,14 @@ class AiSettingsFragment : Fragment() {
             primaryProvider = primary
         )
         val first = activeChain.firstOrNull()
+        val badge = if (activeChain.size >= 2) {
+            "Council (${activeChain.size + 1}/4)"
+        } else {
+            first?.provider?.badgeName ?: AiProvider.LOCAL_AI.badgeName
+        }
         OverlayStateBus.update {
             it.copy(
-                activeProviderBadge = first?.provider?.badgeName ?: AiProvider.LOCAL_AI.badgeName,
+                activeProviderBadge = badge,
                 activeModelId = first?.model.orEmpty()
             )
         }
@@ -559,7 +640,7 @@ class AiSettingsFragment : Fragment() {
             .getOrElse(binding.spinnerPrimaryProvider.selectedItemPosition) { AiProvider.GEMINI }
 
         if (!enabled || selectedPrimary == AiProvider.LOCAL_AI) {
-            binding.txtFallbackChainPreview.text = "Active Chain: Local AI (On-Device Only)"
+            binding.txtFallbackChainPreview.text = "Council Seats: Local AI (On-Device Only)"
             return
         }
 
@@ -587,9 +668,10 @@ class AiSettingsFragment : Fragment() {
             configs = currentConfigs,
             primaryProvider = selectedPrimary
         )
-        val labels = cloudChain.map { "${it.provider.badgeName} (${it.model.ifBlank { it.provider.defaultModel }})" } +
-            AiProvider.LOCAL_AI.badgeName
-        binding.txtFallbackChainPreview.text = "Active Chain: ${labels.joinToString(" -> ")}"
+        val labels = listOf(AiProvider.LOCAL_AI.badgeName) +
+            cloudChain.map { "${it.provider.badgeName} (${it.model.ifBlank { it.provider.defaultModel }})" }
+        binding.txtFallbackChainPreview.text =
+            "Parallel Council (${labels.size}/4 Active): ${labels.joinToString(" + ")}"
     }
 
     private fun keyEditFor(provider: AiProvider): TextInputEditText = when (provider) {

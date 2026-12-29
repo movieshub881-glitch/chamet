@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.os.Build
 import com.chamet.autologger.ai.AiScoringEngine
 import com.chamet.autologger.ai.cloud.MultiProviderAiManager
+import com.chamet.autologger.ai.council.MultiAICouncilManager
 import com.chamet.autologger.data.local.AppDatabase
 import com.chamet.autologger.data.local.LoggerPreferences
 import com.chamet.autologger.data.repository.RaceRepository
@@ -22,6 +23,9 @@ class ChametAutoLoggerApp : Application() {
     val ocrParser: RaceOcrParser by lazy { RaceOcrParser() }
     val aiScoringEngine: AiScoringEngine by lazy { AiScoringEngine() }
     val multiProviderAiManager: MultiProviderAiManager by lazy { MultiProviderAiManager() }
+    val multiAICouncilManager: MultiAICouncilManager by lazy {
+        MultiAICouncilManager(multiProviderAiManager)
+    }
     val sessionTracker: RaceSessionTracker by lazy { RaceSessionTracker(aiScoringEngine) }
 
     override fun onCreate() {

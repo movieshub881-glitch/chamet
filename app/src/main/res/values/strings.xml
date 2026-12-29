@@ -8,7 +8,8 @@
     <string name="action_stop">Stop</string>
     <string name="projection_permission_denied">Screen capture permission was cancelled</string>
 
-    <string name="tab_dashboard">Capture &amp; AI</string>
+    <string name="tab_dashboard">Capture</string>
+    <string name="tab_council">Council</string>
     <string name="tab_history">History</string>
     <string name="tab_insights">Insights</string>
     <string name="tab_ai_settings">AI API</string>

@@ -256,6 +256,158 @@ class MultiProviderAiManager(
         )
     }
 
+    sealed class SingleProviderCallOutcome {
+        data class Success(
+            val provider: AiProvider,
+            val modelUsed: String,
+            val prediction: ParsedVisionPrediction,
+            val latencyMs: Long,
+            val autoHealedFromModel: String? = null,
+            val statusNote: String? = null
+        ) : SingleProviderCallOutcome()
+
+        data class RateLimited(
+            val provider: AiProvider,
+            val modelAttempted: String,
+            val latencyMs: Long,
+            val detail: String
+        ) : SingleProviderCallOutcome()
+
+        data class Failed(
+            val provider: AiProvider,
+            val modelAttempted: String,
+            val latencyMs: Long,
+            val httpCode: Int?,
+            val isTimeout: Boolean,
+            val isNetworkError: Boolean,
+            val detail: String
+        ) : SingleProviderCallOutcome()
+    }
+
+    fun isProviderInCooldown(
+        provider: AiProvider,
+        nowMillis: Long = nowMillisProvider()
+    ): Boolean {
+        val until = rateLimitedUntilMillis[provider] ?: 0L
+        return nowMillis < until
+    }
+
+    suspend fun invokeSingleProviderForCouncil(
+        config: CloudProviderConfig,
+        prompts: HybridVisionPromptPayload,
+        imageBase64Jpeg: String?,
+        fallbackTrack: TrackType?,
+        fallbackSlot: Int?,
+        fallbackLineup: List<VehicleType>,
+        timeoutMs: Int = DEFAULT_VISION_TIMEOUT_MS
+    ): SingleProviderCallOutcome {
+        val nowStart = nowMillisProvider()
+        var activeModel = config.model.trim().ifBlank { config.provider.defaultModel }
+        if (isProviderInCooldown(config.provider, nowStart)) {
+            return SingleProviderCallOutcome.RateLimited(
+                provider = config.provider,
+                modelAttempted = activeModel,
+                latencyMs = 0L,
+                detail = "Offline / Limit (429 Cooldown)"
+            )
+        }
+
+        var callResult = invokeProvider(
+            config = config.copy(model = activeModel),
+            systemPrompt = prompts.systemPrompt,
+            userPrompt = prompts.userPrompt,
+            imageBase64Jpeg = imageBase64Jpeg,
+            maxTokens = 450,
+            timeoutMs = timeoutMs
+        )
+        var latency = (nowMillisProvider() - nowStart).coerceAtLeast(1L)
+        var autoHealedFrom: String? = null
+        var healNote: String? = null
+
+        if (isModelRetiredOrNotFound(callResult.response)) {
+            val healedAttempt = attemptAutoHealModelForPrediction(
+                config = config.copy(model = activeModel),
+                failedResponse = callResult.response,
+                prompts = prompts,
+                imageBase64Jpeg = imageBase64Jpeg
+            )
+            if (healedAttempt != null) {
+                autoHealedFrom = activeModel
+                activeModel = healedAttempt.modelUsed
+                callResult = healedAttempt.invokeResult
+                latency = (nowMillisProvider() - nowStart).coerceAtLeast(1L)
+                healNote = "$autoHealedFrom retired — auto-switched to $activeModel"
+            }
+        }
+
+        val response = callResult.response
+        if (response.isRateLimited) {
+            rateLimitedUntilMillis[config.provider] = nowMillisProvider() + RATE_LIMIT_COOLDOWN_MS
+            return SingleProviderCallOutcome.RateLimited(
+                provider = config.provider,
+                modelAttempted = activeModel,
+                latencyMs = latency,
+                detail = "Offline / Limit (HTTP 429)"
+            )
+        }
+
+        if (!response.isSuccess) {
+            val detail = when {
+                response.isTimeout -> "Offline / Limit (Timeout)"
+                response.isNetworkError -> "Offline / Limit (Network error)"
+                !response.errorMessage.isNullOrBlank() -> "Offline / Limit (${response.errorMessage})"
+                else -> "Offline / Limit (HTTP ${response.httpCode})"
+            }
+            return SingleProviderCallOutcome.Failed(
+                provider = config.provider,
+                modelAttempted = activeModel,
+                latencyMs = latency,
+                httpCode = response.httpCode.takeIf { it > 0 },
+                isTimeout = response.isTimeout,
+                isNetworkError = response.isNetworkError,
+                detail = detail
+            )
+        }
+
+        val modelText = callResult.extractedText
+        if (modelText.isNullOrBlank()) {
+            return SingleProviderCallOutcome.Failed(
+                provider = config.provider,
+                modelAttempted = activeModel,
+                latencyMs = latency,
+                httpCode = response.httpCode,
+                isTimeout = false,
+                isNetworkError = false,
+                detail = "Offline / Limit (Empty response)"
+            )
+        }
+
+        val parsed = VisionAiResponseParser.parseModelJson(
+            rawModelText = modelText,
+            fallbackTrack = fallbackTrack,
+            fallbackSlot = fallbackSlot,
+            fallbackLineup = fallbackLineup
+        ) ?: return SingleProviderCallOutcome.Failed(
+            provider = config.provider,
+            modelAttempted = activeModel,
+            latencyMs = latency,
+            httpCode = response.httpCode,
+            isTimeout = false,
+            isNetworkError = false,
+            detail = "Offline / Limit (Invalid JSON schema)"
+        )
+
+        rateLimitedUntilMillis.remove(config.provider)
+        return SingleProviderCallOutcome.Success(
+            provider = config.provider,
+            modelUsed = activeModel,
+            prediction = parsed,
+            latencyMs = latency,
+            autoHealedFromModel = autoHealedFrom,
+            statusNote = healNote
+        )
+    }
+
     suspend fun testProviderConnection(
         provider: AiProvider,
         apiKey: String,

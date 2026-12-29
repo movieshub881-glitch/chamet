@@ -1,6 +1,7 @@
 package com.chamet.autologger.service
 
 import com.chamet.autologger.ai.AiPredictionResult
+import com.chamet.autologger.ai.council.CouncilAnalysisSnapshot
 import com.chamet.autologger.domain.model.AiBrainState
 import com.chamet.autologger.domain.model.TrackType
 import com.chamet.autologger.domain.model.VehicleType
@@ -26,6 +27,7 @@ data class OverlayServiceState(
     val rawOcrDebugText: String = "",
     val cleanedOcrDebugText: String = "",
     val prediction: AiPredictionResult? = null,
+    val councilSnapshot: CouncilAnalysisSnapshot? = null,
     val brainState: AiBrainState = AiBrainState(),
     val lastCaptureTimeFormatted: String? = null,
     val activeProviderBadge: String = "Local AI",

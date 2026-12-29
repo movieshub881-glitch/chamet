@@ -31,6 +31,10 @@ class MainActivity : AppCompatActivity() {
                     showFragment(DashboardFragment(), TAG_DASHBOARD)
                     true
                 }
+                R.id.nav_council -> {
+                    showFragment(AiCouncilFragment(), TAG_COUNCIL)
+                    true
+                }
                 R.id.nav_history -> {
                     showFragment(HistoryFragment(), TAG_HISTORY)
                     true
@@ -54,6 +58,7 @@ class MainActivity : AppCompatActivity() {
         if (savedInstanceState == null) {
             val startTab = intent?.getStringExtra(EXTRA_OPEN_TAB)
             when (startTab) {
+                TAB_COUNCIL -> binding.bottomNav.selectedItemId = R.id.nav_council
                 TAB_HISTORY -> binding.bottomNav.selectedItemId = R.id.nav_history
                 TAB_INSIGHTS -> binding.bottomNav.selectedItemId = R.id.nav_insights
                 TAB_AI_SETTINGS -> binding.bottomNav.selectedItemId = R.id.nav_ai_settings
@@ -66,6 +71,10 @@ class MainActivity : AppCompatActivity() {
         refreshTopAiPillFromPrefs()
     }
 
+    fun openTab(navItemId: Int) {
+        binding.bottomNav.selectedItemId = navItemId
+    }
+
     override fun onResume() {
         super.onResume()
         refreshTopAiPillFromPrefs()
@@ -74,6 +83,7 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         when (intent.getStringExtra(EXTRA_OPEN_TAB)) {
+            TAB_COUNCIL -> binding.bottomNav.selectedItemId = R.id.nav_council
             TAB_HISTORY -> binding.bottomNav.selectedItemId = R.id.nav_history
             TAB_INSIGHTS -> binding.bottomNav.selectedItemId = R.id.nav_insights
             TAB_AI_SETTINGS -> binding.bottomNav.selectedItemId = R.id.nav_ai_settings
@@ -101,7 +111,20 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 OverlayStateBus.state.collect { state ->
-                    if (state.isServiceRunning) {
+                    val council = state.councilSnapshot
+                    if (council != null) {
+                        val activeSeats = council.members
+                            .filter { it.status == com.chamet.autologger.ai.council.CouncilMemberStatus.ACTIVE }
+                            .joinToString("+") { it.provider.shortCode }
+                        binding.txtMainActiveProviderPill.text =
+                            "Council Live [$activeSeats] • ${council.consensus.consensusBadge}"
+                        val colorRes = when (council.consensus.confidenceTier) {
+                            "HIGH" -> R.color.accent_emerald
+                            "MEDIUM" -> R.color.accent_amber
+                            else -> R.color.accent_cyan
+                        }
+                        binding.txtMainActiveProviderPill.setTextColor(ContextCompat.getColor(this@MainActivity, colorRes))
+                    } else if (state.isServiceRunning) {
                         renderTopAiPill(state.activeProviderBadge, state.activeModelId)
                     } else {
                         refreshTopAiPillFromPrefs()
@@ -122,6 +145,14 @@ class MainActivity : AppCompatActivity() {
             configs = app.multiProviderAiManager.buildConfigsFromPreferences(prefs),
             primaryProvider = primary
         )
+        if (activeChain.size >= 2) {
+            val codes = (listOf(AiProvider.LOCAL_AI) + activeChain.map { it.provider })
+                .joinToString("+") { it.shortCode }
+            binding.txtMainActiveProviderPill.text =
+                "Council Ready: $codes (${activeChain.size + 1}/4 Parallel • Tap AI API)"
+            binding.txtMainActiveProviderPill.setTextColor(ContextCompat.getColor(this, R.color.accent_emerald))
+            return
+        }
         val first = activeChain.firstOrNull()
         renderTopAiPill(
             providerName = first?.provider?.badgeName ?: AiProvider.LOCAL_AI.badgeName,
@@ -131,9 +162,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun renderTopAiPill(providerName: String, modelId: String) {
         val label = if (modelId.isNotBlank() && providerName != AiProvider.LOCAL_AI.badgeName) {
-            "AI: $providerName • $modelId"
+            "Council: Local + $providerName ($modelId)"
         } else {
-            "AI: $providerName (Tap to configure)"
+            "AI: $providerName (Tap to add Cloud AIs)"
         }
         binding.txtMainActiveProviderPill.text = label
         val colorRes = when (providerName) {
@@ -148,11 +179,13 @@ class MainActivity : AppCompatActivity() {
     companion object {
         const val EXTRA_OPEN_TAB = "extra_open_tab"
         const val TAB_DASHBOARD = "dashboard"
+        const val TAB_COUNCIL = "council"
         const val TAB_HISTORY = "history"
         const val TAB_INSIGHTS = "insights"
         const val TAB_AI_SETTINGS = "ai_settings"
 
         private const val TAG_DASHBOARD = "tag_dashboard"
+        private const val TAG_COUNCIL = "tag_council"
         private const val TAG_HISTORY = "tag_history"
         private const val TAG_INSIGHTS = "tag_insights"
         private const val TAG_AI_SETTINGS = "tag_ai_settings"

@@ -161,6 +161,10 @@ class DashboardFragment : Fragment() {
             if (isUpdatingSwitches) return@setOnCheckedChangeListener
             app.preferences.contrastEnhancementEnabled = isChecked
         }
+
+        binding.btnDashboardOpenCouncil.setOnClickListener {
+            (activity as? MainActivity)?.openTab(R.id.nav_council)
+        }
     }
 
     private fun startOverlayFlow() {
@@ -291,16 +295,39 @@ class DashboardFragment : Fragment() {
                     }
 
                     val pred = state.prediction
+                    val council = state.councilSnapshot
                     if (pred != null) {
                         binding.txtLivePredictionSummary.text = buildString {
-                            val engineLabel = if (pred.providerModel.isNotBlank()) {
-                                "${pred.providerName} (${pred.providerModel})"
+                            if (council != null) {
+                                append("Council Consensus: ${council.consensus.consensusBadge}\n")
+                                append("${council.consensus.summaryLine}\n")
+                                val seatLine = council.members
+                                    .filter {
+                                        it.status != com.chamet.autologger.ai.council.CouncilMemberStatus.DISABLED &&
+                                            it.status != com.chamet.autologger.ai.council.CouncilMemberStatus.UNCONFIGURED
+                                    }
+                                    .joinToString(" | ") { m ->
+                                        when (m.status) {
+                                            com.chamet.autologger.ai.council.CouncilMemberStatus.ACTIVE ->
+                                                "${m.provider.shortCode}:${m.topPick?.name ?: "--"}"
+                                            com.chamet.autologger.ai.council.CouncilMemberStatus.THINKING ->
+                                                "${m.provider.shortCode}:..."
+                                            else -> "${m.provider.shortCode}:Off"
+                                        }
+                                    }
+                                if (seatLine.isNotBlank()) {
+                                    append("AIs: $seatLine\n")
+                                }
                             } else {
-                                state.activeProviderBadge
-                            }
-                            append("Engine: $engineLabel | AI Confidence: ${pred.confidenceLabel} (${pred.totalHistoryCount} rounds)\n")
-                            if (pred.visionReason.isNotBlank()) {
-                                append("Vision Insight: ${pred.visionReason}\n")
+                                val engineLabel = if (pred.providerModel.isNotBlank()) {
+                                    "${pred.providerName} (${pred.providerModel})"
+                                } else {
+                                    state.activeProviderBadge
+                                }
+                                append("Engine: $engineLabel | AI Confidence: ${pred.confidenceLabel} (${pred.totalHistoryCount} rounds)\n")
+                                if (pred.visionReason.isNotBlank()) {
+                                    append("Verdict: ${pred.visionReason}\n")
+                                }
                             }
                             pred.predictions.forEachIndexed { idx, p ->
                                 append(

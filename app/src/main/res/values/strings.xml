@@ -12,7 +12,6 @@
     <string name="tab_council">Council</string>
     <string name="tab_history">History</string>
     <string name="tab_insights">Insights</string>
-    <string name="tab_ai_settings">AI API</string>
 
     <string name="btn_start_overlay">Start Floating Overlay</string>
     <string name="btn_stop_overlay">Stop Floating Overlay</string>

@@ -1,11 +1,11 @@
-package com.chamet.autologger.ai.cloud
+package com.chamet.autologger.data.local
 
 import java.util.Locale
 
 /**
- * Self-contained pure Kotlin JSON serializer and recursive-descent parser for Cloud Vision API
- * request/response payloads. Runs identically on Android and JVM unit tests with zero external
- * dependencies.
+ * Self-contained pure Kotlin JSON serializer and recursive-descent parser for Room persistence
+ * and local model stats serialization. Runs identically on Android and JVM unit tests with zero
+ * external dependencies.
  */
 object MiniJson {
 

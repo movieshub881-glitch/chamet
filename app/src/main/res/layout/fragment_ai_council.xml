@@ -36,7 +36,7 @@
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
-                        android:text="MULTI-AI COUNCIL CONSENSUS"
+                        android:text="6-MODEL LOCAL AI COUNCIL CONSENSUS"
                         android:textColor="@color/accent_cyan"
                         android:textSize="11sp"
                         android:textStyle="bold" />
@@ -80,7 +80,7 @@
                     android:layout_marginTop="8dp"
                     android:background="@color/bg_surface_elevated"
                     android:padding="8dp"
-                    android:text="All enabled AIs (Local AI + Gemini + OpenRouter + Groq) run in parallel and blend their confidence-weighted probabilities here."
+                    android:text="All 6 on-device engines (PatternBot, AdaptBot, EloBot, TrendBot, BayesBot &amp; PhysicsBot) run offline in &lt;50ms and blend accuracy-weighted probabilities."
                     android:textColor="@color/text_primary"
                     android:textSize="12sp" />
 
@@ -244,7 +244,7 @@
                         android:insetBottom="0dp"
                         android:minHeight="0dp"
                         android:paddingHorizontal="6dp"
-                        android:text="Configure AI APIs"
+                        android:text="Accuracy Ranks"
                         android:textSize="11sp" />
                 </LinearLayout>
 
@@ -305,7 +305,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
-                    android:text="Run All Enabled AIs in Parallel"
+                    android:text="Evaluate All 6 Local Models"
                     app:cornerRadius="10dp" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
@@ -323,7 +323,7 @@
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:text="INDIVIDUAL AI COUNCIL SEATS"
+                android:text="6 ON-DEVICE COUNCIL MODELS"
                 android:textColor="@color/text_secondary"
                 android:textSize="11sp"
                 android:textStyle="bold" />
@@ -332,7 +332,7 @@
                 android:id="@+id/txtCouncilSeatsSummary"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="Parallel Ensemble"
+                android:text="6/6 Active"
                 android:textColor="@color/accent_cyan"
                 android:textSize="11sp"
                 android:textStyle="bold" />

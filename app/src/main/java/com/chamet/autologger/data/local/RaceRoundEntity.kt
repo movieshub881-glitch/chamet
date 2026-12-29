@@ -4,7 +4,6 @@ import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
 import androidx.room.TypeConverter
-import com.chamet.autologger.ai.cloud.MiniJson
 import com.chamet.autologger.domain.model.CouncilMemberRoundOutcome
 import com.chamet.autologger.domain.model.RaceRound
 import com.chamet.autologger.domain.model.TrackType

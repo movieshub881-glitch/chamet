@@ -299,25 +299,12 @@ class DashboardFragment : Fragment() {
                     if (pred != null) {
                         binding.txtLivePredictionSummary.text = buildString {
                             if (council != null) {
-                                append("Council Consensus: ${council.consensus.consensusBadge}\n")
+                                append("6-AI Consensus: ${council.consensus.consensusBadge} (${council.totalElapsedMs}ms)\n")
                                 append("${council.consensus.summaryLine}\n")
-                                val seatLine = council.members
-                                    .filter {
-                                        it.status != com.chamet.autologger.ai.council.CouncilMemberStatus.DISABLED &&
-                                            it.status != com.chamet.autologger.ai.council.CouncilMemberStatus.UNCONFIGURED
-                                    }
-                                    .joinToString(" | ") { m ->
-                                        when (m.status) {
-                                            com.chamet.autologger.ai.council.CouncilMemberStatus.ACTIVE ->
-                                                "${m.provider.shortCode}:${m.topPick?.name ?: "--"}"
-                                            com.chamet.autologger.ai.council.CouncilMemberStatus.THINKING ->
-                                                "${m.provider.shortCode}:..."
-                                            else -> "${m.provider.shortCode}:Off"
-                                        }
-                                    }
-                                if (seatLine.isNotBlank()) {
-                                    append("AIs: $seatLine\n")
+                                val seatLine = council.models.joinToString(" | ") { m ->
+                                    "${m.modelId.shortCode}:${m.topPick.name}"
                                 }
+                                append("Models: $seatLine\n")
                             } else {
                                 val engineLabel = if (pred.providerModel.isNotBlank()) {
                                     "${pred.providerName} (${pred.providerModel})"

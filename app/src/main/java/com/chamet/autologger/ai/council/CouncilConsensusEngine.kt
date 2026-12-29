@@ -2,32 +2,116 @@ package com.chamet.autologger.ai.council
 
 import com.chamet.autologger.ai.AiPredictionResult
 import com.chamet.autologger.ai.AiScoringEngine
-import com.chamet.autologger.ai.cloud.AiProvider
 import com.chamet.autologger.domain.model.AiBrainState
+import com.chamet.autologger.domain.model.CouncilMemberRoundOutcome
+import com.chamet.autologger.domain.model.LocalModelAccuracyState
 import com.chamet.autologger.domain.model.RaceRound
 import com.chamet.autologger.domain.model.TrackType
 import com.chamet.autologger.domain.model.VehicleType
 import java.util.Locale
-import kotlin.math.abs
-import kotlin.math.roundToInt
+import kotlin.math.pow
 
 object CouncilConsensusEngine {
 
     private const val RECENT_ACCURACY_WINDOW = 30
-    private const val ACCURACY_PRIOR_SAMPLES = 5.0
-    private const val ACCURACY_PRIOR_MEAN = 0.42
+    private const val ACCURACY_PRIOR_SAMPLES = 3.0
+    private const val ACCURACY_PRIOR_MEAN = 0.36
 
-    val COUNCIL_MEMBER_ORDER = listOf(
-        AiProvider.LOCAL_AI,
-        AiProvider.GEMINI,
-        AiProvider.OPENROUTER,
-        AiProvider.GROQ
+    val MODEL_ENGINES: List<LocalRaceAiModel> = listOf(
+        PatternBotModel,
+        AdaptBotModel,
+        EloBotModel,
+        TrendBotModel,
+        BayesBotModel,
+        PhysicsBotModel
     )
 
-    fun computePerAiAccuracy(
+    val COUNCIL_MODEL_ORDER: List<LocalAiModelId> = LocalAiModelId.entries
+
+    fun evaluateCouncil(
+        trackType: TrackType,
+        trackSlot: Int,
+        vehicles: List<VehicleType>,
+        history: List<RaceRound>,
+        brainState: AiBrainState,
+        aiScoringEngine: AiScoringEngine = AiScoringEngine(),
+        accuracyMap: Map<LocalAiModelId, ModelAccuracyStat>? = null,
+        roundSignature: String = buildRoundSignature(trackType, trackSlot, vehicles)
+    ): CouncilAnalysisSnapshot {
+        val totalStartNs = System.nanoTime()
+        val safeSlot = trackSlot.coerceIn(1, 3)
+        val candidates = normalizeCandidates(vehicles)
+
+        val descendingHistory = history.sortedWith(
+            compareByDescending<RaceRound> { it.timestampMillis }
+                .thenByDescending { it.id }
+        )
+        val chronologicalHistory = descendingHistory.asReversed()
+
+        val adaptBaseline = aiScoringEngine.predict(
+            trackType = trackType,
+            trackSlot = safeSlot,
+            candidates = candidates,
+            history = descendingHistory,
+            brainState = brainState
+        )
+
+        val context = CouncilRaceContext(
+            trackType = trackType,
+            trackSlot = safeSlot,
+            candidates = candidates,
+            descendingHistory = descendingHistory,
+            chronologicalHistory = chronologicalHistory,
+            brainState = brainState,
+            adaptBaseline = adaptBaseline,
+            aiEngine = aiScoringEngine
+        )
+
+        val resolvedAccMap = accuracyMap ?: computePerModelAccuracy(chronologicalHistory, brainState)
+
+        val rawPredictions = MODEL_ENGINES.map { engine ->
+            val modelStartNs = System.nanoTime()
+            val pred = engine.evaluate(context)
+            val elapsedMs = ((System.nanoTime() - modelStartNs) / 1_000_000L).coerceAtLeast(0L)
+            val stat = resolvedAccMap[pred.modelId]
+            pred.copy(
+                computeTimeMs = elapsedMs,
+                trustWeightApplied = stat?.metaWeight ?: 1.0,
+                historicalAccuracyPercent = if (stat?.hasData == true) stat.accuracyPercent else null,
+                historicalEvaluated = stat?.evaluatedCount ?: 0,
+                historicalCorrect = stat?.correctCount ?: 0,
+                currentStreak = stat?.currentStreak ?: 0
+            )
+        }
+
+        val consensus = aggregateConsensus(
+            trackType = trackType,
+            trackSlot = safeSlot,
+            candidates = candidates,
+            predictions = rawPredictions,
+            adaptBaseline = adaptBaseline,
+            accuracyMap = resolvedAccMap
+        )
+
+        val totalElapsedMs = ((System.nanoTime() - totalStartNs) / 1_000_000L).coerceAtLeast(1L)
+
+        return CouncilAnalysisSnapshot(
+            roundSignature = roundSignature,
+            trackType = trackType,
+            trackSlot = safeSlot,
+            lineup = candidates,
+            models = rawPredictions,
+            consensus = consensus,
+            adaptBaseline = adaptBaseline,
+            totalElapsedMs = totalElapsedMs,
+            updatedAtMillis = System.currentTimeMillis()
+        )
+    }
+
+    fun computePerModelAccuracy(
         rounds: List<RaceRound>,
         brainState: AiBrainState? = null
-    ): Map<AiProvider, ProviderAccuracyStat> {
+    ): Map<LocalAiModelId, ModelAccuracyStat> {
         val chronological = rounds.sortedWith(
             compareBy<RaceRound> { it.timestampMillis }
                 .thenBy { it.id }
@@ -37,25 +121,26 @@ object CouncilConsensusEngine {
             var totalEval: Int = 0,
             var totalHit: Int = 0,
             var streak: Int = 0,
-            val recentHits: ArrayDeque<Boolean> = ArrayDeque(),
-            var lastModel: String = ""
+            var bestStreak: Int = 0,
+            val recentHits: ArrayDeque<Boolean> = ArrayDeque()
         )
 
-        val buckets = COUNCIL_MEMBER_ORDER.associateWith { MutableAcc() }
+        val buckets = COUNCIL_MODEL_ORDER.associateWith { MutableAcc() }
 
         for (round in chronological) {
             if (round.memberOutcomes.isNotEmpty()) {
                 for (outcome in round.memberOutcomes) {
-                    val provider = AiProvider.entries.firstOrNull {
-                        it.id.equals(outcome.providerId, ignoreCase = true)
-                    } ?: continue
+                    val modelId = resolveOutcomeModelId(outcome.providerId) ?: continue
                     if (outcome.hitMissStatus != "HIT" && outcome.hitMissStatus != "MISS") continue
                     val isHit = outcome.hitMissStatus == "HIT"
-                    val bucket = buckets[provider] ?: continue
+                    val bucket = buckets[modelId] ?: continue
                     bucket.totalEval++
                     if (isHit) {
                         bucket.totalHit++
                         bucket.streak++
+                        if (bucket.streak > bucket.bestStreak) {
+                            bucket.bestStreak = bucket.streak
+                        }
                     } else {
                         bucket.streak = 0
                     }
@@ -63,336 +148,338 @@ object CouncilConsensusEngine {
                     if (bucket.recentHits.size > RECENT_ACCURACY_WINDOW) {
                         bucket.recentHits.removeFirst()
                     }
-                    if (outcome.modelId.isNotBlank()) {
-                        bucket.lastModel = outcome.modelId
-                    }
                 }
             } else if (round.predictedWinner != null &&
                 (round.hitMissStatus == "HIT" || round.hitMissStatus == "MISS")
             ) {
-                // Backward compatibility: pre-Council rounds count toward Local Adaptive AI
                 val isHit = round.hitMissStatus == "HIT"
-                val localBucket = buckets[AiProvider.LOCAL_AI]!!
-                localBucket.totalEval++
+                val adaptBucket = buckets[LocalAiModelId.ADAPT_BOT]!!
+                adaptBucket.totalEval++
                 if (isHit) {
-                    localBucket.totalHit++
-                    localBucket.streak++
+                    adaptBucket.totalHit++
+                    adaptBucket.streak++
+                    if (adaptBucket.streak > adaptBucket.bestStreak) {
+                        adaptBucket.bestStreak = adaptBucket.streak
+                    }
                 } else {
-                    localBucket.streak = 0
+                    adaptBucket.streak = 0
                 }
-                localBucket.recentHits.addLast(isHit)
-                if (localBucket.recentHits.size > RECENT_ACCURACY_WINDOW) {
-                    localBucket.recentHits.removeFirst()
+                adaptBucket.recentHits.addLast(isHit)
+                if (adaptBucket.recentHits.size > RECENT_ACCURACY_WINDOW) {
+                    adaptBucket.recentHits.removeFirst()
                 }
             }
         }
 
-        // If DB has only brainState accuracy without per-round outcome flags, keep fallback count for Local AI
-        val localBucket = buckets[AiProvider.LOCAL_AI]!!
-        if (localBucket.totalEval == 0 && brainState != null && brainState.evaluatedCount > 0) {
-            localBucket.totalEval = brainState.evaluatedCount
-            localBucket.totalHit = brainState.correctCount
-            localBucket.streak = brainState.currentStreak
+        // Seed from persisted brainState.modelStats when round logs do not yet carry per-model outcomes
+        if (brainState != null) {
+            for (modelId in COUNCIL_MODEL_ORDER) {
+                val bucket = buckets[modelId] ?: continue
+                if (bucket.totalEval == 0) {
+                    val stored = brainState.modelStats[modelId.id]
+                    if (stored != null && stored.evaluatedCount > 0) {
+                        bucket.totalEval = stored.evaluatedCount
+                        bucket.totalHit = stored.correctCount
+                        bucket.streak = stored.currentStreak
+                        bucket.bestStreak = stored.bestStreak
+                    }
+                }
+            }
+            val adaptBucket = buckets[LocalAiModelId.ADAPT_BOT]!!
+            if (adaptBucket.totalEval == 0 && brainState.evaluatedCount > 0) {
+                adaptBucket.totalEval = brainState.evaluatedCount
+                adaptBucket.totalHit = brainState.correctCount
+                adaptBucket.streak = brainState.currentStreak
+                adaptBucket.bestStreak = brainState.bestStreak
+            }
         }
 
-        return buckets.mapValues { (provider, b) ->
-            ProviderAccuracyStat(
-                provider = provider,
+        return buckets.mapValues { (modelId, b) ->
+            val recentEval = b.recentHits.size
+            val recentHitsCount = b.recentHits.count { it }
+            val metaWeight = computeMetaTrustWeight(
+                totalEval = b.totalEval,
+                totalHit = b.totalHit,
+                recentEval = recentEval,
+                recentHit = recentHitsCount
+            )
+            ModelAccuracyStat(
+                modelId = modelId,
                 evaluatedCount = b.totalEval,
                 correctCount = b.totalHit,
-                recentEvaluatedCount = b.recentHits.size,
-                recentCorrectCount = b.recentHits.count { it },
+                recentEvaluatedCount = recentEval,
+                recentCorrectCount = recentHitsCount,
                 currentStreak = b.streak,
-                lastModelUsed = b.lastModel
+                bestStreak = b.bestStreak,
+                metaWeight = metaWeight
             )
         }
     }
 
-    fun computeTrustWeight(
-        provider: AiProvider,
-        accuracyStat: ProviderAccuracyStat?,
-        memberConfidence: String,
-        localBaseline: AiPredictionResult,
-        brainState: AiBrainState
-    ): Double {
-        val baseTrust = when (provider) {
-            AiProvider.GEMINI -> 1.12
-            AiProvider.GROQ -> 1.02
-            AiProvider.OPENROUTER -> 1.00
-            AiProvider.LOCAL_AI -> {
-                val historyMaturityBoost = (localBaseline.totalHistoryCount.coerceAtMost(40) / 40.0) * 0.25
-                val weightConcentrationBoost = ((brainState.exactWeight / 100.0) * 0.10).coerceIn(0.0, 0.10)
-                0.95 + historyMaturityBoost + weightConcentrationBoost
-            }
-        }
-
-        val recentEval = accuracyStat?.recentEvaluatedCount ?: 0
-        val recentHit = accuracyStat?.recentCorrectCount ?: 0
-        val smoothedRecentAcc = (recentHit + ACCURACY_PRIOR_SAMPLES * ACCURACY_PRIOR_MEAN) /
-            (recentEval + ACCURACY_PRIOR_SAMPLES)
-        val accuracyMultiplier = (0.70 + 0.72 * smoothedRecentAcc).coerceIn(0.65, 1.45)
-
-        val confMultiplier = when {
-            memberConfidence.contains("HIGH", ignoreCase = true) -> 1.08
-            memberConfidence.contains("LOW", ignoreCase = true) -> 0.90
-            else -> 1.00
-        }
-
-        return (baseTrust * accuracyMultiplier * confMultiplier).coerceIn(0.45, 2.0)
+    fun computeLeaderboard(
+        rounds: List<RaceRound>,
+        brainState: AiBrainState? = null
+    ): List<ModelAccuracyStat> {
+        val stats = computePerModelAccuracy(rounds, brainState).values
+        return stats.sortedWith(
+            compareByDescending<ModelAccuracyStat> { it.hasData }
+                .thenByDescending { it.accuracyPercent }
+                .thenByDescending { it.recentAccuracyPercent }
+                .thenByDescending { it.correctCount }
+                .thenBy { it.modelId.ordinal }
+        )
     }
 
-    fun aggregateConsensus(
-        trackType: TrackType,
-        trackSlot: Int,
-        lineup: List<VehicleType>,
-        members: List<CouncilMemberResult>,
-        accuracyStats: Map<AiProvider, ProviderAccuracyStat>,
-        localBaseline: AiPredictionResult,
-        brainState: AiBrainState
-    ): Pair<CouncilConsensusResult, List<CouncilMemberResult>> {
-        val activeMembers = members.filter {
-            it.status == CouncilMemberStatus.ACTIVE &&
-                it.topPick != null &&
-                it.probabilities.isNotEmpty()
-        }
-
-        if (activeMembers.isEmpty()) {
-            val fallbackProbs = localBaseline.predictions.associate { it.vehicle to it.winProbabilityPercent }
-            val ordered = lineup.sortedByDescending { fallbackProbs[it] ?: 0.0 }
-            val pick = ordered.firstOrNull() ?: lineup.first()
-            val pickPct = fallbackProbs[pick] ?: 33.4
-            val fallbackTier = normalizeTierLabel(localBaseline.confidenceLabel)
-            val fallbackReason = localBaseline.topPick?.reasonTag.orEmpty().ifBlank {
-                "${trackType.name} Slot $trackSlot history baseline"
-            }
-            val consensus = CouncilConsensusResult(
-                trackType = trackType,
-                trackSlot = trackSlot,
-                lineup = lineup,
-                finalPick = pick,
-                blendedProbabilities = fallbackProbs,
-                orderedVehicles = ordered,
-                agreeCount = 1,
-                activeResponderCount = 1,
-                agreementShortLabel = "1/1 Local",
-                confidenceTier = fallbackTier,
-                consensusBadge = "1/1 Local • $fallbackTier",
-                summaryLine = String.format(
-                    Locale.US,
-                    "Final: %s (%.0f%%) — Local AI baseline; %s",
-                    pick.name,
-                    pickPct,
-                    fallbackReason
-                )
-            )
-            return consensus to members
-        }
-
-        val memberTrustWeights = mutableMapOf<AiProvider, Double>()
-        val rawScores = LinkedHashMap<VehicleType, Double>().apply {
-            lineup.forEach { put(it, 0.0) }
-        }
-        var totalWeightSum = 0.0
-
-        for (member in activeMembers) {
-            val stat = accuracyStats[member.provider]
-            val weight = computeTrustWeight(
-                provider = member.provider,
-                accuracyStat = stat,
-                memberConfidence = member.confidence,
-                localBaseline = localBaseline,
-                brainState = brainState
-            )
-            memberTrustWeights[member.provider] = weight
-            totalWeightSum += weight
-
-            for (car in lineup) {
-                val carProb = member.probabilities[car] ?: (100.0 / lineup.size)
-                rawScores[car] = (rawScores[car] ?: 0.0) + (carProb * weight)
-            }
-        }
-
-        val averagedRaw = lineup.map { car ->
-            if (totalWeightSum > 1e-6) (rawScores[car] ?: 0.0) / totalWeightSum else (100.0 / lineup.size)
-        }
-        val blendedProbs = normalizeProbabilityMap(lineup, averagedRaw)
-
-        // Vote tally by each AI's individual topPick
-        val voteCountsByCar = lineup.associateWith { car ->
-            activeMembers.count { it.topPick == car }
-        }
-        val weightedVoteScoreByCar = lineup.associateWith { car ->
-            activeMembers.filter { it.topPick == car }
-                .sumOf { memberTrustWeights[it.provider] ?: 1.0 }
-        }
-
-        val orderedVehicles = lineup.sortedWith(
-            compareByDescending<VehicleType> { blendedProbs[it] ?: 0.0 }
-                .thenByDescending { voteCountsByCar[it] ?: 0 }
-                .thenByDescending { weightedVoteScoreByCar[it] ?: 0.0 }
+    fun updateCouncilAndModelBrain(
+        currentBrain: AiBrainState,
+        snapshot: CouncilAnalysisSnapshot,
+        actualWinner: VehicleType,
+        aiScoringEngine: AiScoringEngine = AiScoringEngine()
+    ): AiBrainState {
+        // Nudge AdaptBot's 6 dynamic weights using online learning
+        val adaptUpdated = aiScoringEngine.updateAIBrain(
+            currentBrain = currentBrain,
+            prediction = snapshot.adaptBaseline,
+            actualWinner = actualWinner
         )
 
-        val finalPick = orderedVehicles.first()
-        val finalPct = blendedProbs[finalPick] ?: 0.0
-        val secondPct = orderedVehicles.getOrNull(1)?.let { blendedProbs[it] } ?: 0.0
-        val margin = finalPct - secondPct
+        // Track overall Council Consensus accuracy cleanly alongside AdaptBot weights
+        val consensusCorrect = snapshot.consensus.finalPick == actualWinner
+        val nextConsensusEvaluated = currentBrain.evaluatedCount + 1
+        val nextConsensusCorrect = currentBrain.correctCount + if (consensusCorrect) 1 else 0
+        val nextConsensusStreak = if (consensusCorrect) currentBrain.currentStreak + 1 else 0
+        val nextConsensusBestStreak = maxOf(currentBrain.bestStreak, nextConsensusStreak)
 
-        val agreeMembers = activeMembers.filter { it.topPick == finalPick }
-        val agreeCount = agreeMembers.size
-        val responderCount = activeMembers.size
-
-        val (agreementShortLabel, confidenceTier) = when {
-            responderCount == 1 -> {
-                val soloName = activeMembers.first().provider.shortLabel
-                val tier = if (activeMembers.first().provider == AiProvider.LOCAL_AI) {
-                    normalizeTierLabel(localBaseline.confidenceLabel)
-                } else {
-                    normalizeTierLabel(activeMembers.first().confidence)
-                }
-                "1/1 $soloName" to tier
-            }
-            agreeCount == responderCount -> {
-                val tier = if (margin >= 4.0) "HIGH" else "MEDIUM"
-                "$agreeCount/$responderCount Agree" to tier
-            }
-            agreeCount * 2 > responderCount -> {
-                val tier = if (agreeCount >= 3 && margin >= 14.0) "HIGH" else "MEDIUM"
-                "$agreeCount/$responderCount Agree" to tier
-            }
-            else -> {
-                val tier = "LOW"
-                "Split Vote" to tier
-            }
-        }
-
-        val consensusBadge = "$agreementShortLabel • $confidenceTier"
-
-        val updatedMembers = members.map { member ->
-            val stat = accuracyStats[member.provider]
-            member.copy(
-                trustWeightApplied = memberTrustWeights[member.provider] ?: 0.0,
-                historicalAccuracyPercent = stat?.takeIf { it.hasData }?.accuracyPercent,
-                historicalEvaluated = stat?.evaluatedCount ?: 0,
-                historicalCorrect = stat?.correctCount ?: 0
+        // Update all 6 individual model accuracy counters
+        val updatedModelStats = currentBrain.modelStats.toMutableMap()
+        for (modelPred in snapshot.models) {
+            val prev = updatedModelStats[modelPred.modelId.id] ?: LocalModelAccuracyState()
+            val hit = modelPred.topPick == actualWinner
+            val newEval = prev.evaluatedCount + 1
+            val newCorrect = prev.correctCount + if (hit) 1 else 0
+            val newStreak = if (hit) prev.currentStreak + 1 else 0
+            val newBest = maxOf(prev.bestStreak, newStreak)
+            updatedModelStats[modelPred.modelId.id] = LocalModelAccuracyState(
+                evaluatedCount = newEval,
+                correctCount = newCorrect,
+                currentStreak = newStreak,
+                bestStreak = newBest
             )
         }
 
-        val summaryLine = buildBriefVerdict(
+        return adaptUpdated.copy(
+            evaluatedCount = nextConsensusEvaluated,
+            correctCount = nextConsensusCorrect,
+            currentStreak = nextConsensusStreak,
+            bestStreak = nextConsensusBestStreak,
+            modelStats = updatedModelStats
+        )
+    }
+
+    fun buildMemberOutcomes(
+        snapshot: CouncilAnalysisSnapshot,
+        actualWinner: VehicleType
+    ): List<CouncilMemberRoundOutcome> {
+        return snapshot.models.map { model ->
+            val topProb = model.probabilities[model.topPick] ?: 0.0
+            val hitMiss = if (model.topPick == actualWinner) "HIT" else "MISS"
+            CouncilMemberRoundOutcome(
+                providerId = model.modelId.id,
+                providerLabel = model.modelId.displayName,
+                modelId = model.modelId.shortCode,
+                pickedVehicle = model.topPick,
+                pickedPercent = topProb,
+                statusLabel = "ACTIVE",
+                hitMissStatus = hitMiss
+            )
+        }
+    }
+
+    fun buildRoundSignature(
+        trackType: TrackType,
+        trackSlot: Int,
+        vehicles: List<VehicleType>
+    ): String {
+        val cars = vehicles.joinToString(",") { it.name }
+        return "${trackType.name}:${trackSlot.coerceIn(1, 3)}:$cars"
+    }
+
+    internal fun computeMetaTrustWeight(
+        totalEval: Int,
+        totalHit: Int,
+        recentEval: Int,
+        recentHit: Int
+    ): Double {
+        if (totalEval <= 0) return 1.0
+        val overallSmoothed = (totalHit + ACCURACY_PRIOR_SAMPLES * ACCURACY_PRIOR_MEAN) /
+            (totalEval + ACCURACY_PRIOR_SAMPLES)
+        val effectiveRate = if (recentEval > 0) {
+            val recentSmoothed = (recentHit + ACCURACY_PRIOR_SAMPLES * ACCURACY_PRIOR_MEAN) /
+                (recentEval + ACCURACY_PRIOR_SAMPLES)
+            0.60 * recentSmoothed + 0.40 * overallSmoothed
+        } else {
+            overallSmoothed
+        }
+        return (effectiveRate / ACCURACY_PRIOR_MEAN)
+            .pow(1.65)
+            .coerceIn(0.40, 2.75)
+    }
+
+    private fun aggregateConsensus(
+        trackType: TrackType,
+        trackSlot: Int,
+        candidates: List<VehicleType>,
+        predictions: List<LocalModelPrediction>,
+        adaptBaseline: AiPredictionResult,
+        accuracyMap: Map<LocalAiModelId, ModelAccuracyStat>
+    ): CouncilConsensusResult {
+        val weightedSumByCar = candidates.associateWithTo(LinkedHashMap()) { 0.0 }
+
+        for (modelPred in predictions) {
+            val baseTrust = accuracyMap[modelPred.modelId]?.metaWeight ?: modelPred.trustWeightApplied
+            val confFactor = when (modelPred.confidenceTier) {
+                "HIGH" -> 1.12
+                "MEDIUM" -> 1.00
+                else -> 0.88
+            }
+            val weight = (baseTrust * confFactor).coerceAtLeast(0.1)
+            for (car in candidates) {
+                val p = (modelPred.probabilities[car] ?: (100.0 / candidates.size)).coerceAtLeast(0.0)
+                weightedSumByCar[car] = (weightedSumByCar[car] ?: 0.0) + weight * p
+            }
+        }
+
+        val blendedProbabilities = CouncilProbabilityUtil.normalizeTo100(
+            cars = candidates,
+            rawValues = candidates.map { weightedSumByCar[it] ?: 0.0 }
+        )
+
+        val candidateOrder = candidates.withIndex().associate { it.value to it.index }
+        val orderedVehicles = candidates.sortedWith(
+            compareByDescending<VehicleType> { blendedProbabilities[it] ?: 0.0 }
+                .thenBy { candidateOrder[it] ?: 0 }
+        )
+        val finalPick = orderedVehicles.first()
+        val finalPct = blendedProbabilities[finalPick] ?: 33.3
+        val secondPct = orderedVehicles.getOrNull(1)?.let { blendedProbabilities[it] } ?: 33.3
+        val probMargin = finalPct - secondPct
+
+        val agreeMembers = predictions.filter { it.topPick == finalPick }
+        val agreeCount = agreeMembers.size
+        val totalModels = predictions.size
+
+        val agreementShortLabel = "$agreeCount/$totalModels"
+        val agreementRatioLabel = if (agreeCount >= 4) {
+            "$agreeCount/$totalModels Agree"
+        } else {
+            "$agreeCount/$totalModels Split"
+        }
+
+        val confidenceTier = when {
+            agreeCount >= 5 -> "HIGH"
+            agreeCount == 4 -> "MEDIUM"
+            probMargin >= 15.0 && adaptBaseline.confidenceLabel == "HIGH" -> "MEDIUM"
+            else -> "LOW"
+        }
+
+        val consensusBadge = when {
+            agreeCount == totalModels -> "$totalModels/$totalModels Agree • HIGH"
+            agreeCount >= 5 -> "$agreeCount/$totalModels Agree • HIGH"
+            agreeCount == 4 -> "$agreeCount/$totalModels Agree • MEDIUM"
+            confidenceTier == "MEDIUM" -> "$agreeCount/$totalModels Split • MEDIUM"
+            else -> "Split Vote • LOW"
+        }
+
+        val summaryLine = buildSummaryLine(
             finalPick = finalPick,
             finalPct = finalPct,
             agreeMembers = agreeMembers,
-            responderCount = responderCount,
+            totalModels = totalModels,
             trackType = trackType,
             trackSlot = trackSlot,
-            localBaseline = localBaseline,
-            trustWeights = memberTrustWeights
+            adaptBaseline = adaptBaseline,
+            accuracyMap = accuracyMap
         )
 
-        val consensus = CouncilConsensusResult(
+        return CouncilConsensusResult(
             trackType = trackType,
             trackSlot = trackSlot,
-            lineup = lineup,
+            lineup = candidates,
             finalPick = finalPick,
-            blendedProbabilities = blendedProbs,
+            blendedProbabilities = blendedProbabilities,
             orderedVehicles = orderedVehicles,
             agreeCount = agreeCount,
-            activeResponderCount = responderCount,
+            totalModels = totalModels,
+            agreementRatioLabel = agreementRatioLabel,
             agreementShortLabel = agreementShortLabel,
             confidenceTier = confidenceTier,
             consensusBadge = consensusBadge,
             summaryLine = summaryLine
         )
-        return consensus to updatedMembers
     }
 
-    private fun normalizeTierLabel(rawConfidence: String): String {
-        val upper = rawConfidence.trim().uppercase(Locale.US)
-        return when {
-            upper.contains("HIGH") -> "HIGH"
-            upper.contains("MED") -> "MEDIUM"
-            else -> "LOW"
-        }
-    }
-
-    private fun buildBriefVerdict(
+    private fun buildSummaryLine(
         finalPick: VehicleType,
         finalPct: Double,
-        agreeMembers: List<CouncilMemberResult>,
-        responderCount: Int,
+        agreeMembers: List<LocalModelPrediction>,
+        totalModels: Int,
         trackType: TrackType,
         trackSlot: Int,
-        localBaseline: AiPredictionResult,
-        trustWeights: Map<AiProvider, Double>
+        adaptBaseline: AiPredictionResult,
+        accuracyMap: Map<LocalAiModelId, ModelAccuracyStat>
     ): String {
-        val agreeNames = agreeMembers.map { it.provider.shortLabel }
-        val agreementPhrase = when {
-            responderCount == 1 -> "Solo ${agreeNames.firstOrNull() ?: "Local"} prediction"
-            agreeMembers.isEmpty() -> "Weighted probability blend"
-            agreeMembers.size == 1 -> "Weighted edge to ${agreeNames.first()} in split vote"
-            agreeMembers.size == responderCount && responderCount >= 3 ->
-                "Agreed by all $responderCount (${formatJoinNames(agreeNames)})"
-            else -> "Agreed by ${formatJoinNames(agreeNames)}"
+        val agreeCodes = agreeMembers.map { it.modelId.shortCode }
+        val agreementClause = when {
+            agreeMembers.size == totalModels -> "All 6 agree (${agreeCodes.joinToString(",")})"
+            agreeMembers.size >= 4 -> "Agreed by ${agreeMembers.size}/$totalModels (${agreeCodes.joinToString(",")})"
+            agreeMembers.isNotEmpty() -> "Split vote ${agreeMembers.size}/$totalModels (${agreeCodes.joinToString(",")})"
+            else -> "Weighted 6-model probability edge"
         }
 
-        val bestCloudReason = agreeMembers
-            .filter { it.provider != AiProvider.LOCAL_AI && it.reason.isNotBlank() }
-            .maxByOrNull { trustWeights[it.provider] ?: 1.0 }
+        val bestSupportingReason = agreeMembers
+            .maxByOrNull { accuracyMap[it.modelId]?.metaWeight ?: 1.0 }
             ?.reason
-            ?.trim()
+            ?.takeIf { it.isNotBlank() }
 
-        val localCarPred = localBaseline.predictions.firstOrNull { it.vehicle == finalPick }
-        val fallbackClause = localCarPred?.reasonTag?.takeIf { it.isNotBlank() }
+        val adaptFallback = adaptBaseline.predictions
+            .firstOrNull { it.vehicle == finalPick }
+            ?.reasonTag
+            ?.takeIf { it.isNotBlank() }
             ?.let { "${trackType.name} S$trackSlot ($it)" }
-            ?: trackType.description.substringAfter("— ").trim()
+            ?: "${trackType.name} S$trackSlot offline consensus"
 
-        val whyClause = (bestCloudReason ?: fallbackClause)
+        val whyClause = (bestSupportingReason ?: adaptFallback)
             .replace("\n", " ")
             .replace(Regex("""\s+"""), " ")
             .trim()
-            .take(88)
+            .take(86)
 
         return String.format(
             Locale.US,
             "Final: %s (%.0f%%) — %s; %s",
             finalPick.name,
             finalPct,
-            agreementPhrase,
+            agreementClause,
             whyClause
         )
     }
 
-    private fun formatJoinNames(names: List<String>): String = when (names.size) {
-        0 -> ""
-        1 -> names[0]
-        2 -> "${names[0]} & ${names[1]}"
-        else -> names.dropLast(1).joinToString(", ") + " & " + names.last()
+    private fun normalizeCandidates(vehicles: List<VehicleType>): List<VehicleType> {
+        val distinct = vehicles.distinct()
+        if (distinct.size >= 3) return distinct.take(3)
+        val merged = distinct.toMutableList()
+        for (fallback in VehicleType.entries) {
+            if (merged.size >= 3) break
+            if (fallback !in merged) merged.add(fallback)
+        }
+        return merged
     }
 
-    internal fun normalizeProbabilityMap(
-        cars: List<VehicleType>,
-        rawScaledInput: List<Double>
-    ): Map<VehicleType, Double> {
-        if (cars.isEmpty()) return emptyMap()
-        val sum = rawScaledInput.sum()
-        val scaled = if (sum > 1e-6) {
-            rawScaledInput.map { (it / sum) * 100.0 }
-        } else {
-            List(cars.size) { 100.0 / cars.size }
+    private fun resolveOutcomeModelId(rawId: String): LocalAiModelId? {
+        LocalAiModelId.fromId(rawId)?.let { return it }
+        if (rawId.equals("LOCAL_AI", ignoreCase = true)) {
+            return LocalAiModelId.ADAPT_BOT
         }
-
-        val tenths = scaled.map { (it * 10.0).roundToInt() }.toMutableList()
-        val diff = 1000 - tenths.sum()
-        if (diff != 0) {
-            val adjustIdx = if (diff > 0) {
-                scaled.indices.maxByOrNull { scaled[it] } ?: 0
-            } else {
-                scaled.indices.filter { tenths[it] > 0 }.maxByOrNull { abs(tenths[it]) } ?: 0
-            }
-            tenths[adjustIdx] = (tenths[adjustIdx] + diff).coerceAtLeast(0)
-        }
-
-        return cars.indices.associate { idx ->
-            cars[idx] to (tenths[idx] / 10.0)
-        }
+        return null
     }
 }

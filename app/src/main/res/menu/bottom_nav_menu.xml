@@ -16,8 +16,4 @@
         android:id="@+id/nav_insights"
         android:icon="@drawable/ic_insights"
         android:title="@string/tab_insights" />
-    <item
-        android:id="@+id/nav_ai_settings"
-        android:icon="@drawable/ic_ai_settings"
-        android:title="@string/tab_ai_settings" />
 </menu>

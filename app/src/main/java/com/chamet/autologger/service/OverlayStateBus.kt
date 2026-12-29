@@ -30,8 +30,8 @@ data class OverlayServiceState(
     val councilSnapshot: CouncilAnalysisSnapshot? = null,
     val brainState: AiBrainState = AiBrainState(),
     val lastCaptureTimeFormatted: String? = null,
-    val activeProviderBadge: String = "Local AI",
-    val activeModelId: String = "",
+    val activeProviderBadge: String = "6-AI Council",
+    val activeModelId: String = "Offline",
     val visionInsightText: String = ""
 )
 

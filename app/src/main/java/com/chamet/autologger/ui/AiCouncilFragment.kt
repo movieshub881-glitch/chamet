@@ -12,12 +12,9 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.chamet.autologger.ChametAutoLoggerApp
 import com.chamet.autologger.R
-import com.chamet.autologger.ai.cloud.AiProvider
-import com.chamet.autologger.ai.cloud.VisionAiPromptBuilder
 import com.chamet.autologger.ai.council.CouncilAnalysisSnapshot
 import com.chamet.autologger.ai.council.CouncilConsensusEngine
-import com.chamet.autologger.ai.council.CouncilMemberResult
-import com.chamet.autologger.ai.council.CouncilMemberStatus
+import com.chamet.autologger.ai.council.LocalModelPrediction
 import com.chamet.autologger.databinding.FragmentAiCouncilBinding
 import com.chamet.autologger.databinding.ItemCouncilAiCardBinding
 import com.chamet.autologger.domain.model.TrackType
@@ -37,7 +34,7 @@ class AiCouncilFragment : Fragment() {
     private val app: ChametAutoLoggerApp
         get() = requireActivity().application as ChametAutoLoggerApp
 
-    private var manualTestJob: Job? = null
+    private var evalJob: Job? = null
     private var lastManualSnapshot: CouncilAnalysisSnapshot? = null
 
     override fun onCreateView(
@@ -62,7 +59,7 @@ class AiCouncilFragment : Fragment() {
     }
 
     override fun onDestroyView() {
-        manualTestJob?.cancel()
+        evalJob?.cancel()
         _binding = null
         super.onDestroyView()
     }
@@ -101,11 +98,11 @@ class AiCouncilFragment : Fragment() {
         binding.spinnerCouncilCar3.setSelection(VehicleType.SUV.ordinal)
 
         binding.btnCouncilOpenApiSettings.setOnClickListener {
-            (activity as? MainActivity)?.openTab(R.id.nav_ai_settings)
+            (activity as? MainActivity)?.openTab(R.id.nav_insights)
         }
 
         binding.btnRunCouncilAll.setOnClickListener {
-            runParallelCouncilTest()
+            runLocalCouncilEvaluation()
         }
     }
 
@@ -137,14 +134,10 @@ class AiCouncilFragment : Fragment() {
             renderBestAvailableSnapshot()
             return
         }
-        runCouncilEvaluation(includeCloudApis = false)
+        runLocalCouncilEvaluation()
     }
 
-    private fun runParallelCouncilTest() {
-        runCouncilEvaluation(includeCloudApis = true)
-    }
-
-    private fun runCouncilEvaluation(includeCloudApis: Boolean) {
+    private fun runLocalCouncilEvaluation() {
         val track = TrackType.entries[binding.spinnerCouncilTrack.selectedItemPosition]
         val slot = binding.spinnerCouncilSlot.selectedItemPosition + 1
         val car1 = VehicleType.entries[binding.spinnerCouncilCar1.selectedItemPosition]
@@ -154,78 +147,27 @@ class AiCouncilFragment : Fragment() {
         val lineup = listOf(car1, car2, car3).distinct()
         if (lineup.size < 3) {
             binding.txtCouncilSummaryVerdict.text =
-                "Select 3 distinct vehicles above to run the Multi-AI Council."
+                "Select 3 distinct vehicles above to run the 6-Model Local AI Council."
             return
         }
 
-        manualTestJob?.cancel()
-        if (includeCloudApis) {
-            binding.btnRunCouncilAll.isEnabled = false
-            binding.btnRunCouncilAll.text = "Running Council AIs in Parallel..."
-        }
-
-        manualTestJob = viewLifecycleOwner.lifecycleScope.launch {
-            try {
-                val history = withContext(Dispatchers.IO) {
-                    app.repository.getAllRoundsOnce()
-                }
-                val brain = withContext(Dispatchers.IO) {
-                    app.repository.getAiBrainStateOnce()
-                }
-                val localBaseline = withContext(Dispatchers.Default) {
-                    app.aiScoringEngine.predict(
-                        trackType = track,
-                        trackSlot = slot,
-                        candidates = lineup,
-                        history = history,
-                        brainState = brain
-                    )
-                }
-                val prompts = withContext(Dispatchers.Default) {
-                    VisionAiPromptBuilder.buildPrompts(
-                        ocrTrack = track,
-                        ocrSlot = slot,
-                        ocrLineup = lineup,
-                        rawOcrText = "${track.name} $slot | ${lineup.joinToString(" ") { it.name }}",
-                        history = history,
-                        brainState = brain,
-                        localPrediction = localBaseline
-                    )
-                }
-                val configs = app.multiProviderAiManager.buildConfigsFromPreferences(app.preferences)
-                val primary = AiProvider.fromId(app.preferences.primaryAiProviderId)
-                val cloudEnabled = includeCloudApis && app.preferences.hybridCloudAiEnabled
-                val signature = "${track.name}-$slot-${lineup.joinToString(",") { it.name }}"
-
-                app.multiAICouncilManager.runCouncilParallel(
-                    roundSignature = signature,
-                    prompts = prompts,
-                    imageBase64Jpeg = null,
-                    configs = configs,
-                    cloudEnabled = cloudEnabled,
-                    primaryMode = primary,
-                    fallbackTrack = track,
-                    fallbackSlot = slot,
-                    fallbackLineup = lineup,
+        evalJob?.cancel()
+        evalJob = viewLifecycleOwner.lifecycleScope.launch {
+            val snapshot = withContext(Dispatchers.IO) {
+                val history = app.repository.getAllRoundsOnce()
+                val brain = app.repository.getAiBrainStateOnce()
+                CouncilConsensusEngine.evaluateCouncil(
+                    trackType = track,
+                    trackSlot = slot,
+                    vehicles = lineup,
                     history = history,
                     brainState = brain,
-                    localPrediction = localBaseline,
-                    aiEngine = app.aiScoringEngine,
-                    onModelAutoHealed = { provider, healedModel ->
-                        app.preferences.updateModelForProvider(provider, healedModel)
-                    },
-                    onSnapshotUpdate = { snapshot ->
-                        lastManualSnapshot = snapshot
-                        if (_binding != null) {
-                            renderSnapshot(snapshot, isLiveOverlay = false)
-                        }
-                    }
+                    aiScoringEngine = app.aiScoringEngine
                 )
-            } finally {
-                if (_binding != null && includeCloudApis) {
-                    binding.btnRunCouncilAll.isEnabled = true
-                    binding.btnRunCouncilAll.text = "Run All Enabled AIs in Parallel"
-                }
+            }
+            lastManualSnapshot = snapshot
+            if (_binding != null) {
+                renderSnapshot(snapshot, isLiveOverlay = false)
             }
         }
     }
@@ -238,7 +180,6 @@ class AiCouncilFragment : Fragment() {
             live != null && (manual == null || live.updatedAtMillis >= manual.updatedAtMillis) ->
                 renderSnapshot(live, isLiveOverlay = true)
             manual != null -> renderSnapshot(manual, isLiveOverlay = false)
-            else -> renderEmptyStandbySeats()
         }
     }
 
@@ -259,15 +200,10 @@ class AiCouncilFragment : Fragment() {
                 snapshot.lineup.joinToString(", ") { it.name }
             }"
 
-        binding.txtCouncilAgreementBadge.text = if (snapshot.isSettled) {
-            consensus.consensusBadge
-        } else {
-            "${consensus.agreementShortLabel} • THINKING"
-        }
-        val badgeColorRes = when {
-            !snapshot.isSettled -> R.color.accent_amber
-            consensus.confidenceTier == "HIGH" -> R.color.accent_emerald
-            consensus.confidenceTier == "MEDIUM" -> R.color.accent_amber
+        binding.txtCouncilAgreementBadge.text = consensus.consensusBadge
+        val badgeColorRes = when (consensus.confidenceTier) {
+            "HIGH" -> R.color.accent_emerald
+            "MEDIUM" -> R.color.accent_amber
             else -> R.color.accent_rose
         }
         binding.txtCouncilAgreementBadge.setTextColor(ContextCompat.getColor(ctx, badgeColorRes))
@@ -299,211 +235,79 @@ class AiCouncilFragment : Fragment() {
             binding.barCouncilCar3.progress = p3.toInt().coerceIn(0, 100)
         }
 
-        renderMemberCards(snapshot.members, snapshot.lineup)
+        renderModelCards(snapshot.models, snapshot.lineup, snapshot.totalElapsedMs)
     }
 
-    private fun renderEmptyStandbySeats() {
-        val prefs = app.preferences
-        val cloudAllowed = prefs.hybridCloudAiEnabled &&
-            AiProvider.fromId(prefs.primaryAiProviderId) != AiProvider.LOCAL_AI
-        val members = listOf(
-            CouncilMemberResult(
-                provider = AiProvider.LOCAL_AI,
-                modelId = AiProvider.LOCAL_AI.defaultModel,
-                status = CouncilMemberStatus.UNCONFIGURED,
-                statusDetail = "Standby — ready for race scan or test run"
-            ),
-            CouncilMemberResult(
-                provider = AiProvider.GEMINI,
-                modelId = prefs.geminiModel,
-                status = if (cloudAllowed && prefs.geminiEnabled && prefs.geminiApiKey.isBlank()) {
-                    CouncilMemberStatus.UNCONFIGURED
-                } else if (!cloudAllowed || !prefs.geminiEnabled) {
-                    CouncilMemberStatus.DISABLED
-                } else {
-                    CouncilMemberStatus.UNCONFIGURED
-                },
-                statusDetail = if (prefs.geminiApiKey.isBlank()) {
-                    "No API Key — configure in AI API tab"
-                } else {
-                    "Ready for parallel prediction"
-                }
-            ),
-            CouncilMemberResult(
-                provider = AiProvider.OPENROUTER,
-                modelId = prefs.openRouterModel,
-                status = if (!cloudAllowed || !prefs.openRouterEnabled) {
-                    CouncilMemberStatus.DISABLED
-                } else {
-                    CouncilMemberStatus.UNCONFIGURED
-                },
-                statusDetail = if (prefs.openRouterApiKey.isBlank()) {
-                    "No API Key — configure in AI API tab"
-                } else {
-                    "Ready for parallel prediction"
-                }
-            ),
-            CouncilMemberResult(
-                provider = AiProvider.GROQ,
-                modelId = prefs.groqModel,
-                status = if (!cloudAllowed || !prefs.groqEnabled) {
-                    CouncilMemberStatus.DISABLED
-                } else {
-                    CouncilMemberStatus.UNCONFIGURED
-                },
-                statusDetail = if (prefs.groqApiKey.isBlank()) {
-                    "No API Key — configure in AI API tab"
-                } else {
-                    "Ready for parallel prediction"
-                }
-            )
-        )
-        renderMemberCards(members, emptyList())
-    }
-
-    private fun renderMemberCards(
-        members: List<CouncilMemberResult>,
-        lineup: List<VehicleType>
+    private fun renderModelCards(
+        models: List<LocalModelPrediction>,
+        lineup: List<VehicleType>,
+        totalElapsedMs: Long
     ) {
         val ctx = context ?: return
         binding.councilCardsContainer.removeAllViews()
         val inflater = LayoutInflater.from(ctx)
 
-        val displayMembers = members.filter { member ->
-            member.provider == AiProvider.LOCAL_AI || member.status != CouncilMemberStatus.DISABLED
-        }
-        val activeCount = displayMembers.count { it.status == CouncilMemberStatus.ACTIVE }
-        val thinkingCount = displayMembers.count { it.status == CouncilMemberStatus.THINKING }
-        binding.txtCouncilSeatsSummary.text = when {
-            thinkingCount > 0 -> "$thinkingCount thinking • $activeCount active"
-            else -> "$activeCount/${displayMembers.size} Active"
-        }
+        binding.txtCouncilSeatsSummary.text = "${models.size}/6 Active • ${totalElapsedMs}ms total"
 
-        for (member in displayMembers) {
+        for (model in models) {
             val card = ItemCouncilAiCardBinding.inflate(inflater, binding.councilCardsContainer, false)
-            card.txtMemberName.text = member.provider.displayTitle
-            card.txtMemberModel.text = if (member.provider == AiProvider.LOCAL_AI) {
-                "6-Factor Self-Learning Engine"
-            } else {
-                member.modelId
-            }
+            card.txtMemberName.text = "${model.modelId.shortCode} • ${model.modelId.displayName}"
+            card.txtMemberModel.text = model.modelId.specialty
 
-            when (member.status) {
-                CouncilMemberStatus.THINKING -> {
-                    card.progressMemberThinking.visibility = View.VISIBLE
-                    card.viewMemberStatusDot.visibility = View.GONE
-                    card.txtMemberStatusBadge.text = "Thinking..."
-                    card.txtMemberStatusBadge.setTextColor(ContextCompat.getColor(ctx, R.color.accent_amber))
-                    card.txtMemberLatency.text = "..."
-                }
-                CouncilMemberStatus.ACTIVE -> {
-                    card.progressMemberThinking.visibility = View.GONE
-                    card.viewMemberStatusDot.visibility = View.VISIBLE
+            card.progressMemberThinking.visibility = View.GONE
+            card.viewMemberStatusDot.visibility = View.VISIBLE
+
+            when (model.confidenceTier) {
+                "HIGH" -> {
                     card.viewMemberStatusDot.setBackgroundResource(R.drawable.bg_status_dot_green)
-                    card.txtMemberStatusBadge.text = "Active"
+                    card.txtMemberStatusBadge.text = "HIGH"
                     card.txtMemberStatusBadge.setTextColor(ContextCompat.getColor(ctx, R.color.accent_emerald))
-                    card.txtMemberLatency.text = if (member.provider == AiProvider.LOCAL_AI) {
-                        "<1ms"
-                    } else {
-                        "${member.latencyMs}ms"
-                    }
                 }
-                CouncilMemberStatus.RATE_LIMITED -> {
-                    card.progressMemberThinking.visibility = View.GONE
-                    card.viewMemberStatusDot.visibility = View.VISIBLE
+                "MEDIUM" -> {
                     card.viewMemberStatusDot.setBackgroundResource(R.drawable.bg_status_dot_amber)
-                    card.txtMemberStatusBadge.text = "Rate Limited"
+                    card.txtMemberStatusBadge.text = "MEDIUM"
                     card.txtMemberStatusBadge.setTextColor(ContextCompat.getColor(ctx, R.color.accent_amber))
-                    card.txtMemberLatency.text = if (member.latencyMs > 0) "${member.latencyMs}ms" else "--"
                 }
-                CouncilMemberStatus.ERROR -> {
-                    card.progressMemberThinking.visibility = View.GONE
-                    card.viewMemberStatusDot.visibility = View.VISIBLE
-                    card.viewMemberStatusDot.setBackgroundResource(R.drawable.bg_status_dot_rose)
-                    card.txtMemberStatusBadge.text = "Error"
-                    card.txtMemberStatusBadge.setTextColor(ContextCompat.getColor(ctx, R.color.accent_rose))
-                    card.txtMemberLatency.text = if (member.latencyMs > 0) "${member.latencyMs}ms" else "--"
-                }
-                CouncilMemberStatus.UNCONFIGURED,
-                CouncilMemberStatus.DISABLED -> {
-                    card.progressMemberThinking.visibility = View.GONE
-                    card.viewMemberStatusDot.visibility = View.VISIBLE
+                else -> {
                     card.viewMemberStatusDot.setBackgroundResource(R.drawable.bg_status_dot_muted)
-                    card.txtMemberStatusBadge.text = member.status.displayLabel
-                    card.txtMemberStatusBadge.setTextColor(ContextCompat.getColor(ctx, R.color.text_muted))
-                    card.txtMemberLatency.text = "--"
+                    card.txtMemberStatusBadge.text = "LOW"
+                    card.txtMemberStatusBadge.setTextColor(ContextCompat.getColor(ctx, R.color.text_secondary))
                 }
             }
 
-            if (member.status == CouncilMemberStatus.ACTIVE && member.topPick != null) {
-                val topPct = member.probabilities[member.topPick] ?: 0.0
-                card.txtMemberTopPick.text = String.format(
+            card.txtMemberLatency.text = if (model.computeTimeMs <= 0L) "<1ms" else "${model.computeTimeMs}ms"
+
+            val topPct = model.probabilities[model.topPick] ?: 0.0
+            card.txtMemberTopPick.text = String.format(
+                Locale.US,
+                "Pick: %s (%.1f%%)",
+                model.topPick.name,
+                topPct
+            )
+            card.txtMemberTopPick.setTextColor(ContextCompat.getColor(ctx, R.color.accent_cyan))
+
+            card.txtMemberAccuracyPill.text = if (model.historicalEvaluated > 0 && model.historicalAccuracyPercent != null) {
+                String.format(
                     Locale.US,
-                    "Pick: %s (%.1f%%)",
-                    member.topPick.name,
-                    topPct
+                    "Acc %.0f%% (%d/%d) • %.2fx",
+                    model.historicalAccuracyPercent,
+                    model.historicalCorrect,
+                    model.historicalEvaluated,
+                    model.trustWeightApplied
                 )
-                card.txtMemberTopPick.setTextColor(ContextCompat.getColor(ctx, R.color.accent_cyan))
-
-                val accText = if (member.historicalEvaluated > 0 && member.historicalAccuracyPercent != null) {
-                    String.format(
-                        Locale.US,
-                        "Acc %.0f%% (%d/%d) • w=%.2f",
-                        member.historicalAccuracyPercent,
-                        member.historicalCorrect,
-                        member.historicalEvaluated,
-                        member.trustWeightApplied
-                    )
-                } else {
-                    String.format(Locale.US, "Weight %.2fx", member.trustWeightApplied)
-                }
-                card.txtMemberAccuracyPill.text = accText
-
-                val carsToShow = lineup.takeIf { it.size == 3 } ?: member.probabilities.keys.toList()
-                card.txtMemberProbsStrip.visibility = View.VISIBLE
-                card.txtMemberProbsStrip.text = carsToShow.joinToString("  |  ") { car ->
-                    val pct = member.probabilities[car] ?: 0.0
-                    String.format(Locale.US, "%s %.0f%%", car.name, pct)
-                }
-                card.txtMemberReason.text = member.reason.ifBlank { member.statusDetail }
-            } else if (member.status == CouncilMemberStatus.THINKING) {
-                card.txtMemberTopPick.text = "Analyzing in parallel..."
-                card.txtMemberTopPick.setTextColor(ContextCompat.getColor(ctx, R.color.accent_amber))
-                card.txtMemberAccuracyPill.text = formatAccPillOnly(member)
-                card.txtMemberProbsStrip.visibility = View.GONE
-                card.txtMemberReason.text = "Waiting for response from ${member.provider.badgeName}..."
-            } else if (member.isOfflineOrLimited) {
-                card.txtMemberTopPick.text = "Offline / Limit"
-                card.txtMemberTopPick.setTextColor(ContextCompat.getColor(ctx, R.color.accent_rose))
-                card.txtMemberAccuracyPill.text = formatAccPillOnly(member)
-                card.txtMemberProbsStrip.visibility = View.GONE
-                card.txtMemberReason.text = member.statusDetail
             } else {
-                card.txtMemberTopPick.text = "Seat Not Active"
-                card.txtMemberTopPick.setTextColor(ContextCompat.getColor(ctx, R.color.text_muted))
-                card.txtMemberAccuracyPill.text = formatAccPillOnly(member)
-                card.txtMemberProbsStrip.visibility = View.GONE
-                card.txtMemberReason.text = member.statusDetail
-                card.root.setOnClickListener {
-                    (activity as? MainActivity)?.openTab(R.id.nav_ai_settings)
-                }
+                String.format(Locale.US, "No eval • %.2fx", model.trustWeightApplied)
             }
+
+            val carsToShow = lineup.takeIf { it.size == 3 } ?: model.probabilities.keys.toList()
+            card.txtMemberProbsStrip.visibility = View.VISIBLE
+            card.txtMemberProbsStrip.text = carsToShow.joinToString("  |  ") { car ->
+                val pct = model.probabilities[car] ?: 0.0
+                String.format(Locale.US, "%s %.0f%%", car.name, pct)
+            }
+            card.txtMemberReason.text = model.reason
 
             binding.councilCardsContainer.addView(card.root)
-        }
-    }
-
-    private fun formatAccPillOnly(member: CouncilMemberResult): String {
-        return if (member.historicalEvaluated > 0 && member.historicalAccuracyPercent != null) {
-            String.format(
-                Locale.US,
-                "Acc %.0f%% (%d/%d)",
-                member.historicalAccuracyPercent,
-                member.historicalCorrect,
-                member.historicalEvaluated
-            )
-        } else {
-            "No eval yet"
         }
     }
 }

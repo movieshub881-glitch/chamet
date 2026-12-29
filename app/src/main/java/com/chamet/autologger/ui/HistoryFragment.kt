@@ -509,9 +509,11 @@ class HistoryFragment : Fragment() {
 
     companion object {
         fun buildExportText(rounds: List<RaceRound>, brain: AiBrainState): String {
-            val perAiStats = com.chamet.autologger.ai.council.CouncilConsensusEngine
-                .computePerAiAccuracy(rounds, brain)
-                .values
+            val modelStatsMap = com.chamet.autologger.ai.council.CouncilConsensusEngine
+                .computePerModelAccuracy(rounds, brain)
+            val evaluatedModels = com.chamet.autologger.ai.council.CouncilConsensusEngine
+                .COUNCIL_MODEL_ORDER
+                .mapNotNull { modelStatsMap[it] }
                 .filter { it.hasData }
             return buildString {
                 append("=== ChametAutoLogger Export ===\n")
@@ -527,18 +529,18 @@ class HistoryFragment : Fragment() {
                     )
                 )
                 append("Learned Weights: ${brain.toWeightsSummary()}\n")
-                if (perAiStats.isNotEmpty()) {
-                    val aiLine = perAiStats.joinToString(" | ") { stat ->
+                if (evaluatedModels.isNotEmpty()) {
+                    val aiLine = evaluatedModels.joinToString(" | ") { stat ->
                         String.format(
                             Locale.US,
                             "%s %.1f%% (%d/%d)",
-                            stat.provider.shortLabel,
+                            stat.modelId.displayName,
                             stat.accuracyPercent,
                             stat.correctCount,
                             stat.evaluatedCount
                         )
                     }
-                    append("Council Accuracy: $aiLine\n")
+                    append("6-AI Accuracy: $aiLine\n")
                 }
                 append("------------------------------------------------------------\n")
                 val total = rounds.size

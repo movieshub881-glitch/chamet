@@ -1,7 +1,9 @@
 package com.chamet.autologger.data.importdata
 
+import com.chamet.autologger.data.local.MiniJson
 import com.chamet.autologger.domain.model.AiBrainState
 import com.chamet.autologger.domain.model.CouncilMemberRoundOutcome
+import com.chamet.autologger.domain.model.LocalModelAccuracyState
 import com.chamet.autologger.domain.model.RaceRound
 import com.chamet.autologger.domain.model.TrackType
 import com.chamet.autologger.domain.model.VehicleType
@@ -31,7 +33,7 @@ sealed class BackupParseResult {
 object BackupJsonCodec {
 
     const val BACKUP_FORMAT = "chamet_auto_logger_backup"
-    const val SCHEMA_VERSION = 2
+    const val SCHEMA_VERSION = 3
 
     private val DISPLAY_TIME_FORMATTER: DateTimeFormatter =
         DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss", Locale.US)
@@ -60,7 +62,11 @@ object BackupJsonCodec {
             appendJsonField("evaluatedCount", brainState.evaluatedCount, indent = 4, comma = true)
             appendJsonField("correctCount", brainState.correctCount, indent = 4, comma = true)
             appendJsonField("currentStreak", brainState.currentStreak, indent = 4, comma = true)
-            appendJsonField("bestStreak", brainState.bestStreak, indent = 4, comma = false)
+            val hasModelStats = brainState.modelStats.isNotEmpty()
+            appendJsonField("bestStreak", brainState.bestStreak, indent = 4, comma = hasModelStats)
+            if (hasModelStats) {
+                appendModelStatsObject(brainState.modelStats)
+            }
             append("  },\n")
 
             append("  \"rounds\": [")
@@ -94,6 +100,30 @@ object BackupJsonCodec {
             }
             append("}")
         }
+    }
+
+    private fun StringBuilder.appendModelStatsObject(stats: Map<String, LocalModelAccuracyState>) {
+        append("    \"modelStats\": {\n")
+        val entries = stats.entries.toList()
+        entries.forEachIndexed { idx, (key, stat) ->
+            val comma = if (idx < entries.lastIndex) "," else ""
+            append("      ")
+            append("\"")
+            append(key.replace("\\", "\\\\").replace("\"", "\\\""))
+            append("\": ")
+            append(
+                MiniJson.stringify(
+                    linkedMapOf(
+                        "evaluatedCount" to stat.evaluatedCount,
+                        "correctCount" to stat.correctCount,
+                        "currentStreak" to stat.currentStreak,
+                        "bestStreak" to stat.bestStreak
+                    )
+                )
+            )
+            append("$comma\n")
+        }
+        append("    }\n")
     }
 
     fun parseBackup(rawJson: String): BackupParseResult {
@@ -175,6 +205,20 @@ object BackupJsonCodec {
     }
 
     private fun parseBrainState(map: Map<String, Any?>): AiBrainState {
+        val rawModelStats = map["modelStats"] as? Map<*, *>
+        val parsedModelStats = linkedMapOf<String, LocalModelAccuracyState>()
+        if (rawModelStats != null) {
+            for ((k, v) in rawModelStats) {
+                val key = k?.toString()?.takeIf { it.isNotBlank() } ?: continue
+                val statMap = v as? Map<*, *> ?: continue
+                parsedModelStats[key] = LocalModelAccuracyState(
+                    evaluatedCount = (statMap["evaluatedCount"].asIntOrNull() ?: 0).coerceAtLeast(0),
+                    correctCount = (statMap["correctCount"].asIntOrNull() ?: 0).coerceAtLeast(0),
+                    currentStreak = (statMap["currentStreak"].asIntOrNull() ?: 0).coerceAtLeast(0),
+                    bestStreak = (statMap["bestStreak"].asIntOrNull() ?: 0).coerceAtLeast(0)
+                )
+            }
+        }
         return AiBrainState(
             exactWeight = map["exactWeight"].asDoubleOrNull() ?: 40.0,
             slotWeight = map["slotWeight"].asDoubleOrNull() ?: 24.0,
@@ -185,7 +229,8 @@ object BackupJsonCodec {
             evaluatedCount = (map["evaluatedCount"].asIntOrNull() ?: 0).coerceAtLeast(0),
             correctCount = (map["correctCount"].asIntOrNull() ?: 0).coerceAtLeast(0),
             currentStreak = (map["currentStreak"].asIntOrNull() ?: 0).coerceAtLeast(0),
-            bestStreak = (map["bestStreak"].asIntOrNull() ?: 0).coerceAtLeast(0)
+            bestStreak = (map["bestStreak"].asIntOrNull() ?: 0).coerceAtLeast(0),
+            modelStats = parsedModelStats
         )
     }
 

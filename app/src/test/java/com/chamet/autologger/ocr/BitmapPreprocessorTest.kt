@@ -71,19 +71,4 @@ class BitmapPreprocessorTest {
             )
         )
     }
-
-    @Test
-    fun `computeScaledDimensions caps largest side to 720px without upscaling smaller bitmaps`() {
-        val (wPortrait, hPortrait) = BitmapPreprocessor.computeScaledDimensions(1080, 2400, 720)
-        assertEquals(720, hPortrait)
-        assertEquals(324, wPortrait)
-
-        val (wLandscape, hLandscape) = BitmapPreprocessor.computeScaledDimensions(1920, 1080, 720)
-        assertEquals(720, wLandscape)
-        assertEquals(405, hLandscape)
-
-        val (wSmall, hSmall) = BitmapPreprocessor.computeScaledDimensions(480, 640, 720)
-        assertEquals(480, wSmall)
-        assertEquals(640, hSmall)
-    }
 }

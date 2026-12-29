@@ -29,6 +29,16 @@ enum class VehicleType(
     SUPER("SUPER", 0.66)
 }
 
+data class LocalModelAccuracyState(
+    val evaluatedCount: Int = 0,
+    val correctCount: Int = 0,
+    val currentStreak: Int = 0,
+    val bestStreak: Int = 0
+) {
+    val accuracyPercent: Double
+        get() = if (evaluatedCount == 0) 0.0 else (correctCount * 100.0) / evaluatedCount
+}
+
 data class AiBrainState(
     val exactWeight: Double = 40.0,
     val slotWeight: Double = 24.0,
@@ -39,7 +49,8 @@ data class AiBrainState(
     val evaluatedCount: Int = 0,
     val correctCount: Int = 0,
     val currentStreak: Int = 0,
-    val bestStreak: Int = 0
+    val bestStreak: Int = 0,
+    val modelStats: Map<String, LocalModelAccuracyState> = emptyMap()
 ) {
     val accuracyPercent: Double
         get() = if (evaluatedCount == 0) 0.0 else (correctCount * 100.0) / evaluatedCount

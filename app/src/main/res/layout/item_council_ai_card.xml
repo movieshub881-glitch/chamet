@@ -58,7 +58,7 @@
                     android:layout_height="wrap_content"
                     android:ellipsize="end"
                     android:maxLines="1"
-                    android:text="Google Gemini API"
+                    android:text="P • PatternBot"
                     android:textColor="@color/text_primary"
                     android:textSize="13sp"
                     android:textStyle="bold" />
@@ -69,7 +69,7 @@
                     android:layout_height="wrap_content"
                     android:ellipsize="end"
                     android:maxLines="1"
-                    android:text="gemini-3.5-flash-lite"
+                    android:text="Exact Historical Recall"
                     android:textColor="@color/text_muted"
                     android:textSize="10sp" />
             </LinearLayout>
@@ -82,7 +82,7 @@
                 android:background="@color/bg_surface_elevated"
                 android:paddingHorizontal="7dp"
                 android:paddingVertical="2dp"
-                android:text="Active"
+                android:text="HIGH"
                 android:textColor="@color/accent_emerald"
                 android:textSize="10sp"
                 android:textStyle="bold" />
@@ -93,7 +93,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginStart="6dp"
                 android:fontFamily="monospace"
-                android:text="410ms"
+                android:text="&lt;1ms"
                 android:textColor="@color/text_secondary"
                 android:textSize="10sp"
                 android:textStyle="bold" />

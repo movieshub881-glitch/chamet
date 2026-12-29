@@ -310,56 +310,51 @@ object RaceLogImporter {
         val trainedRounds = ArrayList<RaceRound>(chronologicalNew.size)
 
         for (round in chronologicalNew) {
-            val prediction = aiEngine.predict(
+            val accuracyMap = com.chamet.autologger.ai.council.CouncilConsensusEngine
+                .computePerModelAccuracy(rollingHistory, brain)
+            val snapshot = com.chamet.autologger.ai.council.CouncilConsensusEngine.evaluateCouncil(
                 trackType = round.trackType,
                 trackSlot = round.trackSlot,
-                candidates = round.lineup,
+                vehicles = round.lineup,
                 history = rollingHistory,
-                brainState = brain
+                brainState = brain,
+                aiScoringEngine = aiEngine,
+                accuracyMap = accuracyMap
             )
-            val topPick = prediction.topPick
-            val hitMiss = if (topPick != null) {
-                if (topPick.vehicle == round.winner) "HIT" else "MISS"
-            } else {
-                "N/A"
-            }
-            val details = prediction.predictions.joinToString(" | ") { p ->
-                String.format(Locale.US, "%s %.1f%%", p.vehicle.name, p.winProbabilityPercent)
+            val consensus = snapshot.consensus
+            val topPick = consensus.finalPick
+            val topProb = consensus.blendedProbabilities[topPick] ?: 33.3
+            val hitMiss = if (topPick == round.winner) "HIT" else "MISS"
+            val details = consensus.orderedVehicles.joinToString(" | ") { car ->
+                val p = consensus.blendedProbabilities[car] ?: 0.0
+                String.format(Locale.US, "%s %.1f%%", car.name, p)
             }
 
-            brain = aiEngine.updateAIBrain(
+            brain = com.chamet.autologger.ai.council.CouncilConsensusEngine.updateCouncilAndModelBrain(
                 currentBrain = brain,
-                prediction = prediction,
-                actualWinner = round.winner
+                snapshot = snapshot,
+                actualWinner = round.winner,
+                aiScoringEngine = aiEngine
             )
 
             val enrichedRound = round.copy(
-                predictedWinner = round.predictedWinner ?: topPick?.vehicle,
-                predictedWinPercent = round.predictedWinPercent ?: topPick?.winProbabilityPercent,
+                predictedWinner = round.predictedWinner ?: topPick,
+                predictedWinPercent = round.predictedWinPercent ?: topProb,
                 predictionDetails = round.predictionDetails.ifBlank { details },
                 hitMissStatus = if (round.hitMissStatus in setOf("HIT", "MISS")) {
                     round.hitMissStatus
                 } else {
                     hitMiss
                 },
-                councilAgreement = round.councilAgreement.ifBlank { "1/1 Local" },
-                councilSummary = round.councilSummary,
+                councilAgreement = round.councilAgreement.ifBlank { consensus.agreementRatioLabel },
+                councilSummary = round.councilSummary.ifBlank { consensus.summaryLine },
                 memberOutcomes = if (round.memberOutcomes.isNotEmpty()) {
                     round.memberOutcomes
-                } else if (topPick != null) {
-                    listOf(
-                        com.chamet.autologger.domain.model.CouncilMemberRoundOutcome(
-                            providerId = com.chamet.autologger.ai.cloud.AiProvider.LOCAL_AI.id,
-                            providerLabel = com.chamet.autologger.ai.cloud.AiProvider.LOCAL_AI.shortLabel,
-                            modelId = com.chamet.autologger.ai.cloud.AiProvider.LOCAL_AI.defaultModel,
-                            pickedVehicle = topPick.vehicle,
-                            pickedPercent = topPick.winProbabilityPercent,
-                            statusLabel = "ACTIVE",
-                            hitMissStatus = hitMiss
-                        )
-                    )
                 } else {
-                    emptyList()
+                    com.chamet.autologger.ai.council.CouncilConsensusEngine.buildMemberOutcomes(
+                        snapshot = snapshot,
+                        actualWinner = round.winner
+                    )
                 }
             )
             trainedRounds.add(enrichedRound)
@@ -441,6 +436,8 @@ object RaceLogImporter {
         if (lower.startsWith("total rounds:") ||
             lower.startsWith("learned weights:") ||
             lower.startsWith("council accuracy:") ||
+            lower.startsWith("6-ai accuracy:") ||
+            lower.startsWith("6-ai model accuracy:") ||
             lower.startsWith("chamet auto logger") ||
             lower.startsWith("ai pick:") ||
             lower.startsWith("final consensus:") ||

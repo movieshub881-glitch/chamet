@@ -39,12 +39,9 @@ import com.chamet.autologger.ChametAutoLoggerApp
 import com.chamet.autologger.R
 import com.chamet.autologger.ai.AiPredictionResult
 import com.chamet.autologger.ai.AiScoringEngine
-import com.chamet.autologger.ai.cloud.AiProvider
-import com.chamet.autologger.ai.cloud.HybridVisionPromptPayload
-import com.chamet.autologger.ai.cloud.VisionAiPromptBuilder
 import com.chamet.autologger.ai.council.CouncilAnalysisSnapshot
-import com.chamet.autologger.ai.council.CouncilMemberResult
-import com.chamet.autologger.ai.council.CouncilMemberStatus
+import com.chamet.autologger.ai.council.LocalAiModelId
+import com.chamet.autologger.ai.council.LocalModelPrediction
 import com.chamet.autologger.data.local.LoggerPreferences
 import com.chamet.autologger.domain.model.AiBrainState
 import com.chamet.autologger.domain.model.TrackType
@@ -62,8 +59,6 @@ import com.google.android.material.switchmaterial.SwitchMaterial
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -85,10 +80,6 @@ class OverlayCaptureService : LifecycleService() {
     private var isCouncilPeekExpanded: Boolean = false
 
     private var autoCaptureJob: Job? = null
-    private var cloudAnalysisJob: Job? = null
-    private var lastCloudAnalyzedSignature: String? = null
-    private var lastCloudAttemptAtMillis: Long = 0L
-    private var activeRoundGeneration: Long = 0L
     private val captureMutex = Mutex()
     private var isUpdatingSwitchesProgrammatically = false
     private var lastNotificationSummary: String? = null
@@ -116,16 +107,20 @@ class OverlayCaptureService : LifecycleService() {
     private var txtTopPickBadge: TextView? = null
     private var txtConfidenceBadge: TextView? = null
     private var councilStatusBar: View? = null
-    private var txtCouncilBadgeL: TextView? = null
-    private var txtCouncilBadgeG: TextView? = null
-    private var txtCouncilBadgeO: TextView? = null
-    private var txtCouncilBadgeQ: TextView? = null
+    private var txtCouncilBadgeP: TextView? = null
+    private var txtCouncilBadgeA: TextView? = null
+    private var txtCouncilBadgeE: TextView? = null
+    private var txtCouncilBadgeT: TextView? = null
+    private var txtCouncilBadgeB: TextView? = null
+    private var txtCouncilBadgePh: TextView? = null
     private var txtCouncilPeekToggle: TextView? = null
     private var councilPeekContainer: View? = null
-    private var txtCouncilPeekL: TextView? = null
-    private var txtCouncilPeekG: TextView? = null
-    private var txtCouncilPeekO: TextView? = null
-    private var txtCouncilPeekQ: TextView? = null
+    private var txtCouncilPeekP: TextView? = null
+    private var txtCouncilPeekA: TextView? = null
+    private var txtCouncilPeekE: TextView? = null
+    private var txtCouncilPeekT: TextView? = null
+    private var txtCouncilPeekB: TextView? = null
+    private var txtCouncilPeekPh: TextView? = null
     private var txtVisionReason: TextView? = null
     private var txtPredEmpty: TextView? = null
     private var predRow1: View? = null
@@ -161,34 +156,17 @@ class OverlayCaptureService : LifecycleService() {
         screenCaptureController = ScreenCaptureController()
         textScanner = MlKitTextScanner()
 
-        val configuredChain = if (app.preferences.hybridCloudAiEnabled && app.preferences.hasAnyConfiguredCloudProvider()) {
-            app.multiProviderAiManager.resolveOrderedCloudChain(
-                configs = app.multiProviderAiManager.buildConfigsFromPreferences(app.preferences),
-                primaryProvider = AiProvider.fromId(app.preferences.primaryAiProviderId)
-            )
-        } else {
-            emptyList()
-        }
-        val initialConfig = configuredChain.firstOrNull()
-        val initialProviderBadge = if (configuredChain.isNotEmpty()) {
-            "Council (${configuredChain.size + 1}/4)"
-        } else {
-            AiProvider.LOCAL_AI.badgeName
-        }
-        val initialModelId = initialConfig?.model.orEmpty()
-
         OverlayStateBus.update {
             it.copy(
                 isServiceRunning = true,
                 isDebugOcrEnabled = app.preferences.debugOcrOverlayEnabled,
-                statusMessage = "Overlay active",
-                activeProviderBadge = initialProviderBadge,
-                activeModelId = initialModelId
+                statusMessage = "6-AI Offline Overlay active",
+                activeProviderBadge = "6-AI Council",
+                activeModelId = "Offline"
             )
         }
 
         observeBrainState()
-        observeProviderPillUpdates()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -269,8 +247,6 @@ class OverlayCaptureService : LifecycleService() {
     override fun onDestroy() {
         autoCaptureJob?.cancel()
         autoCaptureJob = null
-        cloudAnalysisJob?.cancel()
-        cloudAnalysisJob = null
         screenCaptureController.stop()
         textScanner.close()
         removeOverlayView()
@@ -286,17 +262,6 @@ class OverlayCaptureService : LifecycleService() {
                 OverlayStateBus.update { it.copy(brainState = brain) }
                 refreshOverlayUi()
             }
-        }
-    }
-
-    private fun observeProviderPillUpdates() {
-        lifecycleScope.launch {
-            OverlayStateBus.state
-                .map { it.activeProviderBadge to it.activeModelId }
-                .distinctUntilChanged()
-                .collect {
-                    refreshOverlayUi()
-                }
         }
     }
 
@@ -512,22 +477,6 @@ class OverlayCaptureService : LifecycleService() {
         refreshOverlayUi()
     }
 
-    private data class PendingCloudRequest(
-        val signature: String,
-        val generation: Long,
-        val prompts: HybridVisionPromptPayload,
-        val imageBase64Jpeg: String?,
-        val fallbackTrack: TrackType?,
-        val fallbackSlot: Int?,
-        val fallbackLineup: List<VehicleType>,
-        val localPrediction: AiPredictionResult?
-    )
-
-    private data class ProcessedFrameBundle(
-        val update: SessionFrameUpdate,
-        val cloudRequest: PendingCloudRequest?
-    )
-
     private suspend fun performCaptureAndAnalyze(isAutoCapture: Boolean) {
         if (!screenCaptureController.isActive) {
             if (!isAutoCapture) {
@@ -547,7 +496,7 @@ class OverlayCaptureService : LifecycleService() {
         captureMutex.withLock {
             try {
                 val framesToScan = if (isAutoCapture) 1 else 2
-                var lastBundle: ProcessedFrameBundle? = null
+                var lastUpdate: SessionFrameUpdate? = null
 
                 for (pass in 1..framesToScan) {
                     val overlayBounds = withContext(Dispatchers.Main) {
@@ -556,7 +505,7 @@ class OverlayCaptureService : LifecycleService() {
                     val rawBitmap = screenCaptureController.captureBitmap(timeoutMs = 750L)
 
                     if (rawBitmap == null) {
-                        if (!isAutoCapture && pass == 1 && lastBundle == null) {
+                        if (!isAutoCapture && pass == 1 && lastUpdate == null) {
                             OverlayStateBus.update {
                                 it.copy(
                                     isScanning = false,
@@ -569,14 +518,14 @@ class OverlayCaptureService : LifecycleService() {
                         continue
                     }
 
-                    val bundle = processSingleBitmapInMemory(
+                    val update = processSingleBitmapInMemory(
                         rawBitmap = rawBitmap,
                         isAutoCapture = isAutoCapture,
                         overlayBoundsInScreen = overlayBounds
                     )
-                    lastBundle = bundle
+                    lastUpdate = update
 
-                    if (bundle.update.status == FrameStatus.ROUND_LOGGED) {
+                    if (update.status == FrameStatus.ROUND_LOGGED) {
                         break
                     }
 
@@ -585,12 +534,9 @@ class OverlayCaptureService : LifecycleService() {
                     }
                 }
 
-                lastBundle?.let { bundle ->
+                lastUpdate?.let { update ->
                     val timeStr = RaceSessionTracker.formatTimestamp(System.currentTimeMillis())
-                    applySessionUpdate(bundle.update, timeStr)
-                    bundle.cloudRequest?.let { req ->
-                        launchCloudVisionAnalysis(req)
-                    }
+                    applySessionUpdate(update, timeStr)
                 }
             } catch (t: Throwable) {
                 Log.e(TAG_OCR, "Capture pipeline error", t)
@@ -629,7 +575,7 @@ class OverlayCaptureService : LifecycleService() {
         rawBitmap: Bitmap,
         isAutoCapture: Boolean,
         overlayBoundsInScreen: Rect?
-    ): ProcessedFrameBundle {
+    ): SessionFrameUpdate {
         var framePair: BitmapPreprocessor.PreparedFramePair? = null
         try {
             val useContrast = app.preferences.contrastEnhancementEnabled
@@ -750,27 +696,7 @@ class OverlayCaptureService : LifecycleService() {
                 }
             }
 
-            var cloudRequest: PendingCloudRequest? = null
-            if (update.status == FrameStatus.ROUND_LOGGED || update.detectedWinner != null) {
-                cloudAnalysisJob?.cancel()
-                activeRoundGeneration++
-                lastCloudAnalyzedSignature = null
-            } else {
-                cloudRequest = maybeBuildCloudRequest(
-                    colorBitmap = colorBitmap,
-                    update = update,
-                    parsed = parsed,
-                    history = history,
-                    brain = brain,
-                    isAutoCapture = isAutoCapture,
-                    nowMillis = now
-                )
-            }
-
-            return ProcessedFrameBundle(
-                update = update,
-                cloudRequest = cloudRequest
-            )
+            return update
         } finally {
             if (!rawBitmap.isRecycled) {
                 rawBitmap.recycle()
@@ -783,151 +709,6 @@ class OverlayCaptureService : LifecycleService() {
                     pair.colorBitmap.recycle()
                 }
             }
-        }
-    }
-
-    private suspend fun maybeBuildCloudRequest(
-        colorBitmap: Bitmap,
-        update: SessionFrameUpdate,
-        parsed: ParsedOcrFrame,
-        history: List<com.chamet.autologger.domain.model.RaceRound>,
-        brain: AiBrainState,
-        isAutoCapture: Boolean,
-        nowMillis: Long
-    ): PendingCloudRequest? {
-        if (update.detectedWinner != null) return null
-
-        val cloudAllowed = app.preferences.hybridCloudAiEnabled &&
-            AiProvider.fromId(app.preferences.primaryAiProviderId) != AiProvider.LOCAL_AI &&
-            app.preferences.hasAnyConfiguredCloudProvider()
-
-        val hasCompleteRace = update.activeTrack != null && update.activeLineup.size == 3
-        val hasCandidateSignals = parsed.trackType != null || parsed.vehicles.size >= 2
-
-        if (!cloudAllowed && !hasCompleteRace) {
-            return null
-        }
-
-        if (!isAutoCapture) {
-            if (!hasCompleteRace && !hasCandidateSignals && parsed.rawText.isBlank()) return null
-        } else {
-            if (!hasCompleteRace && !hasCandidateSignals) return null
-        }
-
-        val signature = buildString {
-            append(update.activeTrack?.name ?: parsed.trackType?.name ?: "?")
-            append("-")
-            append(update.activeSlot ?: parsed.trackSlot ?: "?")
-            append("-")
-            val cars = update.activeLineup.takeIf { it.size == 3 } ?: parsed.vehicles
-            append(cars.joinToString(",") { it.name })
-        }
-
-        if (isAutoCapture) {
-            if (signature == lastCloudAnalyzedSignature) return null
-            if (!hasCompleteRace && (nowMillis - lastCloudAttemptAtMillis) < IDLE_CLOUD_PROBE_INTERVAL_MS) {
-                return null
-            }
-        }
-
-        val jpegBase64 = if (cloudAllowed) {
-            withContext(Dispatchers.Default) {
-                BitmapPreprocessor.encodeMaskedJpegBase64(
-                    maskedColorBitmap = colorBitmap,
-                    maxDimensionPx = BitmapPreprocessor.DEFAULT_VISION_MAX_DIM_PX,
-                    jpegQuality = BitmapPreprocessor.DEFAULT_VISION_JPEG_QUALITY
-                )
-            }
-        } else {
-            null
-        }
-
-        val prompts = withContext(Dispatchers.Default) {
-            VisionAiPromptBuilder.buildPrompts(
-                ocrTrack = update.activeTrack ?: parsed.trackType,
-                ocrSlot = update.activeSlot ?: parsed.trackSlot,
-                ocrLineup = update.activeLineup.takeIf { it.size == 3 } ?: parsed.vehicles,
-                rawOcrText = parsed.rawText,
-                history = history,
-                brainState = brain,
-                localPrediction = update.prediction
-            )
-        }
-
-        return PendingCloudRequest(
-            signature = signature,
-            generation = activeRoundGeneration,
-            prompts = prompts,
-            imageBase64Jpeg = jpegBase64,
-            fallbackTrack = update.activeTrack ?: parsed.trackType,
-            fallbackSlot = update.activeSlot ?: parsed.trackSlot,
-            fallbackLineup = update.activeLineup.takeIf { it.size == 3 } ?: parsed.vehicles,
-            localPrediction = update.prediction
-        )
-    }
-
-    private fun launchCloudVisionAnalysis(request: PendingCloudRequest) {
-        cloudAnalysisJob?.cancel()
-        lastCloudAttemptAtMillis = System.currentTimeMillis()
-        lastCloudAnalyzedSignature = request.signature
-        cloudAnalysisJob = lifecycleScope.launch {
-            val configs = app.multiProviderAiManager.buildConfigsFromPreferences(app.preferences)
-            val primary = AiProvider.fromId(app.preferences.primaryAiProviderId)
-            val cloudEnabled = app.preferences.hybridCloudAiEnabled
-            val history = withContext(Dispatchers.IO) {
-                app.repository.getAllRoundsOnce()
-            }
-            val brain = withContext(Dispatchers.IO) {
-                app.repository.getAiBrainStateOnce()
-            }
-
-            if (request.generation != activeRoundGeneration) return@launch
-            if (OverlayStateBus.state.value.detectedWinner != null) return@launch
-
-            app.multiAICouncilManager.runCouncilParallel(
-                roundSignature = request.signature,
-                prompts = request.prompts,
-                imageBase64Jpeg = request.imageBase64Jpeg,
-                configs = configs,
-                cloudEnabled = cloudEnabled,
-                primaryMode = primary,
-                fallbackTrack = request.fallbackTrack,
-                fallbackSlot = request.fallbackSlot,
-                fallbackLineup = request.fallbackLineup,
-                history = history,
-                brainState = brain,
-                localPrediction = request.localPrediction,
-                aiEngine = app.aiScoringEngine,
-                onModelAutoHealed = { provider, healedModel ->
-                    app.preferences.updateModelForProvider(provider, healedModel)
-                },
-                onSnapshotUpdate = { snapshot ->
-                    if (request.generation != activeRoundGeneration) return@runCouncilParallel
-                    if (OverlayStateBus.state.value.detectedWinner != null) return@runCouncilParallel
-
-                    val mergedUpdate = withContext(Dispatchers.Default) {
-                        synchronized(app.sessionTracker) {
-                            app.sessionTracker.applyCouncilSnapshot(
-                                snapshot = snapshot,
-                                statusNote = snapshot.members
-                                    .firstOrNull { !it.autoHealedFromModel.isNullOrBlank() }
-                                    ?.statusDetail
-                            )
-                        }
-                    }
-                    if (mergedUpdate != null &&
-                        request.generation == activeRoundGeneration &&
-                        OverlayStateBus.state.value.detectedWinner == null
-                    ) {
-                        withContext(Dispatchers.Main) {
-                            applySessionUpdate(
-                                mergedUpdate,
-                                RaceSessionTracker.formatTimestamp(System.currentTimeMillis())
-                            )
-                        }
-                    }
-                }
-            )
         }
     }
 
@@ -966,9 +747,6 @@ class OverlayCaptureService : LifecycleService() {
         slot: Int? = null,
         lineup: List<VehicleType>? = null
     ) {
-        cloudAnalysisJob?.cancel()
-        activeRoundGeneration++
-        lastCloudAnalyzedSignature = null
         lifecycleScope.launch {
             val history = withContext(Dispatchers.IO) { app.repository.getAllRoundsOnce() }
             val brain = withContext(Dispatchers.IO) { app.repository.getAiBrainStateOnce() }
@@ -984,43 +762,12 @@ class OverlayCaptureService : LifecycleService() {
                 }
             }
             applySessionUpdate(update, RaceSessionTracker.formatTimestamp(System.currentTimeMillis()))
-
-            if (update.activeTrack != null && update.activeLineup.size == 3 && update.prediction != null) {
-                val sig = "${update.activeTrack.name}-${update.activeSlot ?: 1}-${update.activeLineup.joinToString(",") { it.name }}"
-                val prompts = withContext(Dispatchers.Default) {
-                    VisionAiPromptBuilder.buildPrompts(
-                        ocrTrack = update.activeTrack,
-                        ocrSlot = update.activeSlot ?: 1,
-                        ocrLineup = update.activeLineup,
-                        rawOcrText = "",
-                        history = history,
-                        brainState = brain,
-                        localPrediction = update.prediction
-                    )
-                }
-                launchCloudVisionAnalysis(
-                    PendingCloudRequest(
-                        signature = sig,
-                        generation = activeRoundGeneration,
-                        prompts = prompts,
-                        imageBase64Jpeg = null,
-                        fallbackTrack = update.activeTrack,
-                        fallbackSlot = update.activeSlot ?: 1,
-                        fallbackLineup = update.activeLineup,
-                        localPrediction = update.prediction
-                    )
-                )
-            }
         }
     }
 
     private fun quickSaveWinner(carIndex: Int) {
         val lineup = OverlayStateBus.state.value.activeLineup
         val winner = lineup.getOrNull(carIndex) ?: return
-
-        cloudAnalysisJob?.cancel()
-        activeRoundGeneration++
-        lastCloudAnalyzedSignature = null
 
         lifecycleScope.launch {
             val history = withContext(Dispatchers.IO) { app.repository.getAllRoundsOnce() }
@@ -1052,19 +799,17 @@ class OverlayCaptureService : LifecycleService() {
 
     private fun applySessionUpdate(update: SessionFrameUpdate, timeStr: String) {
         OverlayStateBus.update { prev ->
-            val resolvedProvider = update.prediction?.providerName
-                ?: prev.activeProviderBadge.takeIf { it.isNotBlank() }
-                ?: AiProvider.LOCAL_AI.badgeName
-            val resolvedModel = when {
-                update.prediction == null -> prev.activeModelId
-                update.prediction.providerModel.isNotBlank() -> update.prediction.providerModel
-                resolvedProvider == AiProvider.LOCAL_AI.badgeName -> ""
-                else -> prev.activeModelId
-            }
+            val resolvedProvider = update.prediction?.providerName ?: "6-AI Council"
+            val resolvedModel = update.prediction?.providerModel?.takeIf { it.isNotBlank() } ?: "Offline"
             val nextCouncil = when {
                 update.councilSnapshot != null -> update.councilSnapshot
-                update.consensusInfo == "MANUAL" || update.status == FrameStatus.PENDING_CONSENSUS -> null
-                else -> update.councilSnapshot
+                update.status == FrameStatus.PENDING_CONSENSUS -> null
+                else -> prev.councilSnapshot?.takeIf {
+                    update.activeTrack != null &&
+                        it.trackType == update.activeTrack &&
+                        it.trackSlot == (update.activeSlot ?: 1) &&
+                        it.lineup.toSet() == update.activeLineup.toSet()
+                }
             }
             prev.copy(
                 isScanning = false,
@@ -1148,16 +893,20 @@ class OverlayCaptureService : LifecycleService() {
         txtTopPickBadge = view.findViewById(R.id.txtOverlayTopPickBadge)
         txtConfidenceBadge = view.findViewById(R.id.txtOverlayConfidence)
         councilStatusBar = view.findViewById(R.id.councilStatusBar)
-        txtCouncilBadgeL = view.findViewById(R.id.txtCouncilBadgeL)
-        txtCouncilBadgeG = view.findViewById(R.id.txtCouncilBadgeG)
-        txtCouncilBadgeO = view.findViewById(R.id.txtCouncilBadgeO)
-        txtCouncilBadgeQ = view.findViewById(R.id.txtCouncilBadgeQ)
+        txtCouncilBadgeP = view.findViewById(R.id.txtCouncilBadgeP)
+        txtCouncilBadgeA = view.findViewById(R.id.txtCouncilBadgeA)
+        txtCouncilBadgeE = view.findViewById(R.id.txtCouncilBadgeE)
+        txtCouncilBadgeT = view.findViewById(R.id.txtCouncilBadgeT)
+        txtCouncilBadgeB = view.findViewById(R.id.txtCouncilBadgeB)
+        txtCouncilBadgePh = view.findViewById(R.id.txtCouncilBadgePh)
         txtCouncilPeekToggle = view.findViewById(R.id.txtCouncilPeekToggle)
         councilPeekContainer = view.findViewById(R.id.councilPeekContainer)
-        txtCouncilPeekL = view.findViewById(R.id.txtCouncilPeekL)
-        txtCouncilPeekG = view.findViewById(R.id.txtCouncilPeekG)
-        txtCouncilPeekO = view.findViewById(R.id.txtCouncilPeekO)
-        txtCouncilPeekQ = view.findViewById(R.id.txtCouncilPeekQ)
+        txtCouncilPeekP = view.findViewById(R.id.txtCouncilPeekP)
+        txtCouncilPeekA = view.findViewById(R.id.txtCouncilPeekA)
+        txtCouncilPeekE = view.findViewById(R.id.txtCouncilPeekE)
+        txtCouncilPeekT = view.findViewById(R.id.txtCouncilPeekT)
+        txtCouncilPeekB = view.findViewById(R.id.txtCouncilPeekB)
+        txtCouncilPeekPh = view.findViewById(R.id.txtCouncilPeekPh)
         txtVisionReason = view.findViewById(R.id.txtOverlayVisionReason)
         txtPredEmpty = view.findViewById(R.id.txtPredictionEmpty)
 
@@ -1647,58 +1396,25 @@ class OverlayCaptureService : LifecycleService() {
     }
 
     private fun bindCouncilHudStrip(snapshot: CouncilAnalysisSnapshot?) {
-        val prefs = app.preferences
-        val cloudAllowed = prefs.hybridCloudAiEnabled &&
-            AiProvider.fromId(prefs.primaryAiProviderId) != AiProvider.LOCAL_AI
+        val modelsById = snapshot?.models?.associateBy { it.modelId }
+        val finalPick = snapshot?.consensus?.finalPick
 
-        val membersByProvider = snapshot?.members?.associateBy { it.provider }
-
-        fun fallbackStatusFor(provider: AiProvider): CouncilMemberStatus = when (provider) {
-            AiProvider.LOCAL_AI -> CouncilMemberStatus.ACTIVE
-            AiProvider.GEMINI -> when {
-                !cloudAllowed || !prefs.geminiEnabled -> CouncilMemberStatus.DISABLED
-                prefs.geminiApiKey.isBlank() -> CouncilMemberStatus.UNCONFIGURED
-                app.multiProviderAiManager.isProviderInCooldown(provider) -> CouncilMemberStatus.RATE_LIMITED
-                else -> CouncilMemberStatus.UNCONFIGURED
-            }
-            AiProvider.OPENROUTER -> when {
-                !cloudAllowed || !prefs.openRouterEnabled -> CouncilMemberStatus.DISABLED
-                prefs.openRouterApiKey.isBlank() -> CouncilMemberStatus.UNCONFIGURED
-                app.multiProviderAiManager.isProviderInCooldown(provider) -> CouncilMemberStatus.RATE_LIMITED
-                else -> CouncilMemberStatus.UNCONFIGURED
-            }
-            AiProvider.GROQ -> when {
-                !cloudAllowed || !prefs.groqEnabled -> CouncilMemberStatus.DISABLED
-                prefs.groqApiKey.isBlank() -> CouncilMemberStatus.UNCONFIGURED
-                app.multiProviderAiManager.isProviderInCooldown(provider) -> CouncilMemberStatus.RATE_LIMITED
-                else -> CouncilMemberStatus.UNCONFIGURED
-            }
-        }
-
-        val dotSlots = listOf(
-            AiProvider.LOCAL_AI to txtCouncilBadgeL,
-            AiProvider.GEMINI to txtCouncilBadgeG,
-            AiProvider.OPENROUTER to txtCouncilBadgeO,
-            AiProvider.GROQ to txtCouncilBadgeQ
+        val badgeSlots = listOf(
+            LocalAiModelId.PATTERN_BOT to txtCouncilBadgeP,
+            LocalAiModelId.ADAPT_BOT to txtCouncilBadgeA,
+            LocalAiModelId.ELO_BOT to txtCouncilBadgeE,
+            LocalAiModelId.TREND_BOT to txtCouncilBadgeT,
+            LocalAiModelId.BAYES_BOT to txtCouncilBadgeB,
+            LocalAiModelId.PHYSICS_BOT to txtCouncilBadgePh
         )
 
-        var activeCount = 0
-        var enabledSeatCount = 0
-        for ((provider, badgeView) in dotSlots) {
-            val status = membersByProvider?.get(provider)?.status ?: fallbackStatusFor(provider)
-            if (status != CouncilMemberStatus.DISABLED && status != CouncilMemberStatus.UNCONFIGURED) {
-                enabledSeatCount++
-            }
-            if (status == CouncilMemberStatus.ACTIVE) {
-                activeCount++
-            }
-            val (bgRes, colorRes) = when (status) {
-                CouncilMemberStatus.ACTIVE -> R.drawable.bg_council_pill_green to R.color.accent_emerald
-                CouncilMemberStatus.THINKING -> R.drawable.bg_council_pill_amber to R.color.accent_amber
-                CouncilMemberStatus.RATE_LIMITED,
-                CouncilMemberStatus.ERROR -> R.drawable.bg_council_pill_rose to R.color.accent_rose
-                CouncilMemberStatus.UNCONFIGURED,
-                CouncilMemberStatus.DISABLED -> R.drawable.bg_council_pill_muted to R.color.text_muted
+        for ((modelId, badgeView) in badgeSlots) {
+            val modelPred = modelsById?.get(modelId)
+            val (bgRes, colorRes) = when {
+                modelPred == null -> R.drawable.bg_council_pill_muted to R.color.text_muted
+                finalPick != null && modelPred.topPick == finalPick ->
+                    R.drawable.bg_council_pill_green to R.color.accent_emerald
+                else -> R.drawable.bg_council_pill_amber to R.color.accent_amber
             }
             setBackgroundResourceIfChanged(badgeView, bgRes)
             setTextColorIfChanged(
@@ -1707,12 +1423,10 @@ class OverlayCaptureService : LifecycleService() {
             )
         }
 
-        val toggleLabel = if (isCouncilPeekExpanded) {
-            "▴ Hide"
-        } else if (snapshot != null) {
-            "▾ Peek ($activeCount/${enabledSeatCount.coerceAtLeast(1)})"
-        } else {
-            "▾ Peek Picks"
+        val toggleLabel = when {
+            isCouncilPeekExpanded -> "▴ Hide"
+            snapshot != null -> "▾ Peek (${snapshot.consensus.agreementShortLabel})"
+            else -> "▾ Peek 6-AI"
         }
         setTextIfChanged(txtCouncilPeekToggle, toggleLabel)
 
@@ -1723,21 +1437,18 @@ class OverlayCaptureService : LifecycleService() {
         if (!isCouncilPeekExpanded) return
 
         val peekRows = listOf(
-            AiProvider.LOCAL_AI to txtCouncilPeekL,
-            AiProvider.GEMINI to txtCouncilPeekG,
-            AiProvider.OPENROUTER to txtCouncilPeekO,
-            AiProvider.GROQ to txtCouncilPeekQ
+            LocalAiModelId.PATTERN_BOT to txtCouncilPeekP,
+            LocalAiModelId.ADAPT_BOT to txtCouncilPeekA,
+            LocalAiModelId.ELO_BOT to txtCouncilPeekE,
+            LocalAiModelId.TREND_BOT to txtCouncilPeekT,
+            LocalAiModelId.BAYES_BOT to txtCouncilPeekB,
+            LocalAiModelId.PHYSICS_BOT to txtCouncilPeekPh
         )
 
-        for ((provider, peekView) in peekRows) {
-            val member: CouncilMemberResult? = membersByProvider?.get(provider)
-            val status = member?.status ?: fallbackStatusFor(provider)
-            if (status == CouncilMemberStatus.DISABLED && provider != AiProvider.LOCAL_AI) {
-                setVisibilityIfChanged(peekView, View.GONE)
-                continue
-            }
+        for ((modelId, peekView) in peekRows) {
             setVisibilityIfChanged(peekView, View.VISIBLE)
-            val (rowText, colorRes) = formatPeekLine(provider, member, status)
+            val modelPred = modelsById?.get(modelId)
+            val (rowText, colorRes) = formatPeekLine(modelId, modelPred, finalPick)
             setTextIfChanged(peekView, rowText)
             setTextColorIfChanged(
                 peekView,
@@ -1747,38 +1458,37 @@ class OverlayCaptureService : LifecycleService() {
     }
 
     private fun formatPeekLine(
-        provider: AiProvider,
-        member: CouncilMemberResult?,
-        status: CouncilMemberStatus
+        modelId: LocalAiModelId,
+        modelPred: LocalModelPrediction?,
+        finalPick: VehicleType?
     ): Pair<String, Int> {
-        return when (status) {
-            CouncilMemberStatus.ACTIVE -> {
-                val pick = member?.topPick
-                val pct = if (pick != null) member.probabilities[pick] ?: 0.0 else 0.0
-                val latency = if (provider == AiProvider.LOCAL_AI) "<1ms" else "${member?.latencyMs ?: 0}ms"
-                val pickStr = if (pick != null) {
-                    String.format(Locale.US, "%s %.0f%%", pick.name, pct)
-                } else {
-                    "Ready"
-                }
-                val reasonPart = member?.reason?.takeIf { it.isNotBlank() }?.let { " • $it" }.orEmpty()
-                "${provider.shortCode} ${provider.shortLabel} ($latency): $pickStr$reasonPart" to R.color.accent_emerald
-            }
-            CouncilMemberStatus.THINKING -> {
-                "${provider.shortCode} ${provider.shortLabel}: Thinking..." to R.color.accent_amber
-            }
-            CouncilMemberStatus.RATE_LIMITED,
-            CouncilMemberStatus.ERROR -> {
-                val detail = member?.statusDetail?.ifBlank { "Offline / Limit" } ?: "Offline / Limit"
-                "${provider.shortCode} ${provider.shortLabel}: $detail" to R.color.accent_rose
-            }
-            CouncilMemberStatus.UNCONFIGURED -> {
-                "${provider.shortCode} ${provider.shortLabel}: No API Key" to R.color.text_muted
-            }
-            CouncilMemberStatus.DISABLED -> {
-                "${provider.shortCode} ${provider.shortLabel}: Disabled" to R.color.text_muted
-            }
+        if (modelPred == null) {
+            return "${modelId.shortCode} • ${modelId.displayName}: Standby (${modelId.specialty})" to R.color.text_muted
         }
+        val pct = modelPred.probabilities[modelPred.topPick] ?: 0.0
+        val msLabel = if (modelPred.computeTimeMs <= 0L) "<1ms" else "${modelPred.computeTimeMs}ms"
+        val accPart = if (modelPred.historicalEvaluated > 0 && modelPred.historicalAccuracyPercent != null) {
+            String.format(Locale.US, " [%.0f%%]", modelPred.historicalAccuracyPercent)
+        } else {
+            ""
+        }
+        val line = String.format(
+            Locale.US,
+            "%s • %s (%s%s): %s %.0f%% • %s",
+            modelId.shortCode,
+            modelId.displayName,
+            msLabel,
+            accPart,
+            modelPred.topPick.name,
+            pct,
+            modelPred.reason
+        )
+        val colorRes = if (finalPick != null && modelPred.topPick == finalPick) {
+            R.color.accent_emerald
+        } else {
+            R.color.accent_amber
+        }
+        return line to colorRes
     }
 
     private fun setBackgroundResourceIfChanged(view: View?, resId: Int) {
@@ -1937,7 +1647,6 @@ class OverlayCaptureService : LifecycleService() {
         private const val TAG_OCR = "ChametOCR"
         private const val NOTIFICATION_ID = 4107
         private const val ACTIVE_RACE_POLL_MS = 1500L
-        private const val IDLE_CLOUD_PROBE_INTERVAL_MS = 9_000L
 
         const val ACTION_START_OVERLAY = "com.chamet.autologger.action.START_OVERLAY"
         const val ACTION_START_PROJECTION = "com.chamet.autologger.action.START_PROJECTION"

@@ -19,7 +19,7 @@
             android:layout_height="18dp"
             android:background="@drawable/bg_council_pill_green"
             android:gravity="center"
-            android:text="G"
+            android:text="E"
             android:textColor="@color/accent_emerald"
             android:textSize="10sp"
             android:textStyle="bold" />
@@ -32,7 +32,7 @@
             android:layout_weight="1"
             android:ellipsize="end"
             android:maxLines="1"
-            android:text="Gemini"
+            android:text="#1 EloBot"
             android:textColor="@color/text_primary"
             android:textSize="13sp"
             android:textStyle="bold" />
@@ -63,7 +63,7 @@
         android:layout_marginTop="3dp"
         android:ellipsize="end"
         android:maxLines="1"
-        android:text="Recent 30: 71.4% • Streak: 2 • Model: gemini-3.5-flash-lite"
+        android:text="L30: 71.4% • Streak: 2 • Weight: 1.85x"
         android:textColor="@color/text_muted"
         android:textSize="10sp" />
 </LinearLayout>

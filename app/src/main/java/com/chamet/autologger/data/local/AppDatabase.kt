@@ -7,10 +7,11 @@ import androidx.room.RoomDatabase
 import androidx.room.TypeConverters
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.chamet.autologger.domain.model.SpeedMatrix
 
 @Database(
-    entities = [RaceRoundEntity::class, AiBrainStateEntity::class],
-    version = 5,
+    entities = [RaceRoundEntity::class, AiBrainStateEntity::class, SpeedMatrixEntity::class],
+    version = 6,
     exportSchema = false
 )
 @TypeConverters(RaceTypeConverters::class)
@@ -18,6 +19,7 @@ abstract class AppDatabase : RoomDatabase() {
 
     abstract fun raceRoundDao(): RaceRoundDao
     abstract fun aiBrainDao(): AiBrainDao
+    abstract fun speedMatrixDao(): SpeedMatrixDao
 
     companion object {
         @Volatile
@@ -79,6 +81,38 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `speed_matrix` (
+                        `trackType` TEXT NOT NULL,
+                        `vehicleType` TEXT NOT NULL,
+                        `speed` REAL NOT NULL,
+                        PRIMARY KEY(`trackType`, `vehicleType`)
+                    )
+                    """.trimIndent()
+                )
+                seedDefaultSpeedMatrix(db)
+            }
+        }
+
+        private val DEFAULT_SEED_CALLBACK = object : Callback() {
+            override fun onCreate(db: SupportSQLiteDatabase) {
+                super.onCreate(db)
+                seedDefaultSpeedMatrix(db)
+            }
+        }
+
+        private fun seedDefaultSpeedMatrix(db: SupportSQLiteDatabase) {
+            for (cell in SpeedMatrix.DEFAULT.toEntries()) {
+                db.execSQL(
+                    "INSERT OR IGNORE INTO `speed_matrix` (`trackType`, `vehicleType`, `speed`) VALUES (?, ?, ?)",
+                    arrayOf<Any>(cell.trackType.name, cell.vehicleType.name, cell.speed)
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -86,7 +120,14 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "chamet_auto_logger.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(
+                        MIGRATION_1_2,
+                        MIGRATION_2_3,
+                        MIGRATION_3_4,
+                        MIGRATION_4_5,
+                        MIGRATION_5_6
+                    )
+                    .addCallback(DEFAULT_SEED_CALLBACK)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { INSTANCE = it }

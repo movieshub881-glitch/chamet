@@ -10,8 +10,14 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import com.chamet.autologger.domain.model.SpeedMatrix
 
 @Database(
-    entities = [RaceRoundEntity::class, AiBrainStateEntity::class, SpeedMatrixEntity::class],
-    version = 7,
+    entities = [
+        RaceRoundEntity::class,
+        AiBrainStateEntity::class,
+        SpeedMatrixEntity::class,
+        Lucky28RoundEntity::class,
+        Lucky28BrainStateEntity::class
+    ],
+    version = 8,
     exportSchema = false
 )
 @TypeConverters(RaceTypeConverters::class)
@@ -20,6 +26,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun raceRoundDao(): RaceRoundDao
     abstract fun aiBrainDao(): AiBrainDao
     abstract fun speedMatrixDao(): SpeedMatrixDao
+    abstract fun lucky28Dao(): Lucky28Dao
 
     companion object {
         @Volatile
@@ -123,6 +130,59 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `lucky28_rounds` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `timestampMillis` INTEGER NOT NULL,
+                        `formattedTimestamp` TEXT NOT NULL,
+                        `digit1` INTEGER,
+                        `digit2` INTEGER,
+                        `digit3` INTEGER,
+                        `winnerSum` INTEGER NOT NULL,
+                        `sideTag` TEXT NOT NULL,
+                        `parityTag` TEXT NOT NULL,
+                        `poolDiamonds` INTEGER,
+                        `playerCount` INTEGER,
+                        `redExcludedJson` TEXT NOT NULL DEFAULT '',
+                        `predictedTop8Json` TEXT NOT NULL DEFAULT '',
+                        `predictedDetails` TEXT NOT NULL DEFAULT '',
+                        `hitMissStatus` TEXT NOT NULL DEFAULT 'N/A',
+                        `wasWinnerInRedList` INTEGER NOT NULL DEFAULT 0
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_lucky28_rounds_timestampMillis` ON `lucky28_rounds` (`timestampMillis`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_lucky28_rounds_winnerSum` ON `lucky28_rounds` (`winnerSum`)"
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `lucky28_brain_state` (
+                        `id` INTEGER NOT NULL,
+                        `dicePriorWeight` REAL NOT NULL,
+                        `barSweetSpotWeight` REAL NOT NULL,
+                        `sideEdgeWeight` REAL NOT NULL,
+                        `parityEdgeWeight` REAL NOT NULL,
+                        `lowYellowWeight` REAL NOT NULL,
+                        `historyNeighborWeight` REAL NOT NULL,
+                        `evaluatedCount` INTEGER NOT NULL,
+                        `top8HitCount` INTEGER NOT NULL,
+                        `top1HitCount` INTEGER NOT NULL,
+                        `currentStreak` INTEGER NOT NULL,
+                        `bestStreak` INTEGER NOT NULL,
+                        `redAvoidedSuccessCount` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         private val DEFAULT_SEED_CALLBACK = object : Callback() {
             override fun onCreate(db: SupportSQLiteDatabase) {
                 super.onCreate(db)
@@ -152,7 +212,8 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_3_4,
                         MIGRATION_4_5,
                         MIGRATION_5_6,
-                        MIGRATION_6_7
+                        MIGRATION_6_7,
+                        MIGRATION_7_8
                     )
                     .addCallback(DEFAULT_SEED_CALLBACK)
                     .fallbackToDestructiveMigration()

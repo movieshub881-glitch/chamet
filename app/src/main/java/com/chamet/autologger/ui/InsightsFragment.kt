@@ -79,21 +79,72 @@ class InsightsFragment : Fragment() {
     private fun observeInsights() {
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                combine(
-                    app.repository.observeAllRounds(),
-                    app.repository.observeAiBrainState(),
-                    app.repository.observeSpeedMatrix()
-                ) { rounds, brain, matrix ->
-                    withContext(Dispatchers.Default) {
-                        val summary = app.aiScoringEngine.computeInsights(rounds, brain)
-                        val leaderboard = CouncilConsensusEngine.computeLeaderboard(rounds, brain)
-                        val step3 = selfTrainer.computeInsightsSummary(rounds, brain)
-                        CombinedInsightsState(summary, leaderboard, step3, matrix)
+                launch {
+                    combine(
+                        app.repository.observeAllRounds(),
+                        app.repository.observeAiBrainState(),
+                        app.repository.observeSpeedMatrix()
+                    ) { rounds, brain, matrix ->
+                        withContext(Dispatchers.Default) {
+                            val summary = app.aiScoringEngine.computeInsights(rounds, brain)
+                            val leaderboard = CouncilConsensusEngine.computeLeaderboard(rounds, brain)
+                            val step3 = selfTrainer.computeInsightsSummary(rounds, brain)
+                            CombinedInsightsState(summary, leaderboard, step3, matrix)
+                        }
+                    }.collect { state ->
+                        renderSummary(state.summary, state.leaderboard, state.step3, state.speedMatrix)
                     }
-                }.collect { state ->
-                    renderSummary(state.summary, state.leaderboard, state.step3, state.speedMatrix)
+                }
+                launch {
+                    combine(
+                        app.repository.observeLucky28Rounds(),
+                        app.repository.observeLucky28BrainState()
+                    ) { l28Rounds, l28Brain ->
+                        l28Rounds to l28Brain
+                    }.collect { (l28Rounds, l28Brain) ->
+                        renderLucky28Insights(l28Rounds, l28Brain)
+                    }
                 }
             }
+        }
+    }
+
+    private fun renderLucky28Insights(
+        rounds: List<com.chamet.autologger.domain.model.Lucky28Round>,
+        brain: com.chamet.autologger.domain.model.Lucky28BrainState
+    ) {
+        binding.txtL28InsightsSubtitle.text =
+            "${rounds.size} rounds • ${brain.evaluatedCount} evaluated"
+        binding.txtL28Top8Rate.text =
+            String.format(java.util.Locale.US, "%.1f%%", brain.top8AccuracyPercent)
+        binding.txtL28Top1Rate.text =
+            String.format(java.util.Locale.US, "%.1f%%", brain.top1AccuracyPercent)
+        val redAvoidPct = if (brain.evaluatedCount == 0) {
+            100.0
+        } else {
+            (brain.redAvoidedSuccessCount * 100.0) / brain.evaluatedCount
+        }
+        binding.txtL28CleanRate.text =
+            String.format(java.util.Locale.US, "%.1f%%", redAvoidPct)
+        binding.txtL28StreakInfo.text = "${brain.currentStreak} / ${brain.bestStreak}"
+        binding.txtL28WeightsBreakdown.text = brain.toWeightsSummary()
+        if (rounds.isEmpty()) {
+            binding.txtL28TopFrequentSums.text =
+                "Top Frequent Sums (0-27): No Lucky 28 rounds logged yet"
+        } else {
+            val topSums = rounds.groupingBy { it.winnerSum }
+                .eachCount()
+                .entries
+                .sortedWith(
+                    compareByDescending<Map.Entry<Int, Int>> { it.value }.thenBy { it.key }
+                )
+                .take(8)
+                .joinToString(" | ") { (sum, count) ->
+                    val side = if (sum <= 13) "S" else "B"
+                    val par = if (sum % 2 == 0) "E" else "O"
+                    "$sum($side$par):${count}x"
+                }
+            binding.txtL28TopFrequentSums.text = "Top Frequent Sums: $topSums"
         }
     }
 

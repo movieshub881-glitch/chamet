@@ -23,6 +23,8 @@ import com.chamet.autologger.databinding.DialogImportDataBinding
 import com.chamet.autologger.databinding.DialogRestoreJsonBinding
 import com.chamet.autologger.databinding.FragmentHistoryBinding
 import com.chamet.autologger.domain.model.AiBrainState
+import com.chamet.autologger.domain.model.Lucky28BrainState
+import com.chamet.autologger.domain.model.Lucky28Round
 import com.chamet.autologger.domain.model.RaceRound
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.snackbar.Snackbar
@@ -45,6 +47,8 @@ class HistoryFragment : Fragment() {
 
     private var currentRounds: List<RaceRound> = emptyList()
     private var currentBrain: AiBrainState = AiBrainState()
+    private var currentLucky28Rounds: List<Lucky28Round> = emptyList()
+    private var currentLucky28Brain: Lucky28BrainState = Lucky28BrainState()
     private lateinit var adapter: HistoryAdapter
 
     private var activeImportEditText: TextInputEditText? = null
@@ -118,11 +122,29 @@ class HistoryFragment : Fragment() {
         binding.recyclerHistory.layoutManager = LinearLayoutManager(requireContext())
         binding.recyclerHistory.adapter = adapter
 
+        binding.switchHistoryLucky28Mode.setOnCheckedChangeListener { _, _ ->
+            renderDisplayMode()
+        }
+
         binding.switchCardViewMode.setOnCheckedChangeListener { _, _ ->
             renderDisplayMode()
         }
 
         binding.btnCopyAll.setOnClickListener {
+            if (binding.switchHistoryLucky28Mode.isChecked) {
+                if (currentLucky28Rounds.isEmpty()) {
+                    Toast.makeText(requireContext(), "No Lucky 28 records to copy", Toast.LENGTH_SHORT).show()
+                    return@setOnClickListener
+                }
+                val formatted = buildLucky28ExportText(currentLucky28Rounds, currentLucky28Brain)
+                copyTextToClipboard("ChametAutoLogger Lucky 28 History", formatted)
+                Toast.makeText(
+                    requireContext(),
+                    "Copied ${currentLucky28Rounds.size} Lucky 28 round(s) as text",
+                    Toast.LENGTH_SHORT
+                ).show()
+                return@setOnClickListener
+            }
             if (currentRounds.isEmpty()) {
                 Toast.makeText(requireContext(), "No records to copy", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
@@ -149,6 +171,37 @@ class HistoryFragment : Fragment() {
         }
 
         binding.btnClearAll.setOnClickListener {
+            if (binding.switchHistoryLucky28Mode.isChecked) {
+                if (currentLucky28Rounds.isEmpty() && currentLucky28Brain.evaluatedCount == 0) {
+                    Snackbar.make(
+                        binding.root,
+                        "Lucky 28 history and AI weights are already at defaults",
+                        Snackbar.LENGTH_SHORT
+                    ).show()
+                    return@setOnClickListener
+                }
+                MaterialAlertDialogBuilder(requireContext())
+                    .setTitle("Reset Lucky 28 Brain & Data?")
+                    .setMessage(
+                        "This will permanently delete all ${currentLucky28Rounds.size} logged Lucky 28 round(s) and reset the 6 learned Lucky 28 weights back to defaults (35/22/15/15/8/5) with 0 evaluated rounds."
+                    )
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Reset Lucky 28") { _, _ ->
+                        viewLifecycleOwner.lifecycleScope.launch {
+                            withContext(Dispatchers.IO) {
+                                app.repository.resetLucky28BrainAndData()
+                            }
+                            app.lucky28SessionTracker.resetRound()
+                            Toast.makeText(
+                                requireContext(),
+                                "Lucky 28 brain and round logs reset",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                    .show()
+                return@setOnClickListener
+            }
             if (currentRounds.isEmpty() && currentBrain.evaluatedCount == 0) {
                 Snackbar.make(
                     binding.root,
@@ -450,32 +503,30 @@ class HistoryFragment : Fragment() {
         }
     }
 
+    private data class CombinedHistoryState(
+        val raceRounds: List<RaceRound>,
+        val raceBrain: AiBrainState,
+        val lucky28Rounds: List<Lucky28Round>,
+        val lucky28Brain: Lucky28BrainState
+    )
+
     private fun observeHistoryAndBrain() {
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 combine(
                     app.repository.observeAllRounds(),
-                    app.repository.observeAiBrainState()
-                ) { rounds, brain ->
-                    rounds to brain
-                }.collect { (rounds, brain) ->
-                    currentRounds = rounds
-                    currentBrain = brain
+                    app.repository.observeAiBrainState(),
+                    app.repository.observeLucky28Rounds(),
+                    app.repository.observeLucky28BrainState()
+                ) { raceRounds, raceBrain, lucky28Rounds, lucky28Brain ->
+                    CombinedHistoryState(raceRounds, raceBrain, lucky28Rounds, lucky28Brain)
+                }.collect { state ->
+                    currentRounds = state.raceRounds
+                    currentBrain = state.raceBrain
+                    currentLucky28Rounds = state.lucky28Rounds
+                    currentLucky28Brain = state.lucky28Brain
 
-                    bindBrainWeightsGrid(brain)
-
-                    binding.txtHistoryCount.text = if (rounds.size == 1) {
-                        "1 round logged"
-                    } else {
-                        "${rounds.size} rounds logged"
-                    }
-                    binding.btnCopyAll.isEnabled = rounds.isNotEmpty()
-                    binding.btnExportJson.isEnabled = rounds.isNotEmpty() || brain.evaluatedCount > 0
-                    binding.btnClearAll.isEnabled =
-                        rounds.isNotEmpty() || brain.evaluatedCount > 0
-
-                    adapter.submitList(rounds)
-                    binding.txtPlainTextAll.text = buildExportText(rounds, brain)
+                    adapter.submitList(state.raceRounds)
                     renderDisplayMode()
                 }
             }
@@ -499,16 +550,75 @@ class HistoryFragment : Fragment() {
         binding.txtWeightPos.text = String.format(Locale.US, "%.1f%%", brain.posWeight)
     }
 
+    private fun bindLucky28BrainWeightsGrid(brain: Lucky28BrainState) {
+        binding.txtHistoryBrainSummary.text = String.format(
+            Locale.US,
+            "L28 Top8: %.1f%% (%d/%d) • Top1: %.1f%% • Clean: %d • Streak: %d",
+            brain.top8AccuracyPercent,
+            brain.top8HitCount,
+            brain.evaluatedCount,
+            brain.top1AccuracyPercent,
+            brain.redAvoidedSuccessCount,
+            brain.currentStreak
+        )
+        binding.txtWeightExact.text = String.format(Locale.US, "D %.1f%%", brain.dicePriorWeight)
+        binding.txtWeightSlot.text = String.format(Locale.US, "B %.1f%%", brain.barSweetSpotWeight)
+        binding.txtWeightTrack.text = String.format(Locale.US, "S %.1f%%", brain.sideEdgeWeight)
+        binding.txtWeightH2h.text = String.format(Locale.US, "P %.1f%%", brain.parityEdgeWeight)
+        binding.txtWeightForm.text = String.format(Locale.US, "Y %.1f%%", brain.lowYellowWeight)
+        binding.txtWeightPos.text = String.format(Locale.US, "H %.1f%%", brain.historyNeighborWeight)
+    }
+
     private fun renderDisplayMode() {
-        if (currentRounds.isEmpty()) {
-            binding.emptyHistoryContainer.visibility = View.VISIBLE
-            binding.recyclerHistory.visibility = View.GONE
-            binding.scrollPlainText.visibility = View.GONE
+        val lucky28Mode = binding.switchHistoryLucky28Mode.isChecked
+        if (lucky28Mode) {
+            bindLucky28BrainWeightsGrid(currentLucky28Brain)
+            binding.txtHistoryCount.text = if (currentLucky28Rounds.size == 1) {
+                "1 Lucky 28 round logged"
+            } else {
+                "${currentLucky28Rounds.size} Lucky 28 rounds logged"
+            }
+            binding.btnCopyAll.isEnabled = currentLucky28Rounds.isNotEmpty()
+            binding.btnExportJson.isEnabled = currentRounds.isNotEmpty() || currentBrain.evaluatedCount > 0
+            binding.btnClearAll.isEnabled =
+                currentLucky28Rounds.isNotEmpty() || currentLucky28Brain.evaluatedCount > 0
+            binding.switchCardViewMode.visibility = View.GONE
+            binding.txtPlainTextAll.text =
+                buildLucky28ExportText(currentLucky28Rounds, currentLucky28Brain)
+
+            if (currentLucky28Rounds.isEmpty()) {
+                binding.emptyHistoryContainer.visibility = View.VISIBLE
+                binding.recyclerHistory.visibility = View.GONE
+                binding.scrollPlainText.visibility = View.GONE
+            } else {
+                binding.emptyHistoryContainer.visibility = View.GONE
+                binding.recyclerHistory.visibility = View.GONE
+                binding.scrollPlainText.visibility = View.VISIBLE
+            }
         } else {
-            binding.emptyHistoryContainer.visibility = View.GONE
-            val cardMode = binding.switchCardViewMode.isChecked
-            binding.recyclerHistory.visibility = if (cardMode) View.VISIBLE else View.GONE
-            binding.scrollPlainText.visibility = if (cardMode) View.GONE else View.VISIBLE
+            bindBrainWeightsGrid(currentBrain)
+            binding.txtHistoryCount.text = if (currentRounds.size == 1) {
+                "1 round logged"
+            } else {
+                "${currentRounds.size} rounds logged"
+            }
+            binding.btnCopyAll.isEnabled = currentRounds.isNotEmpty()
+            binding.btnExportJson.isEnabled = currentRounds.isNotEmpty() || currentBrain.evaluatedCount > 0
+            binding.btnClearAll.isEnabled =
+                currentRounds.isNotEmpty() || currentBrain.evaluatedCount > 0
+            binding.switchCardViewMode.visibility = View.VISIBLE
+            binding.txtPlainTextAll.text = buildExportText(currentRounds, currentBrain)
+
+            if (currentRounds.isEmpty()) {
+                binding.emptyHistoryContainer.visibility = View.VISIBLE
+                binding.recyclerHistory.visibility = View.GONE
+                binding.scrollPlainText.visibility = View.GONE
+            } else {
+                binding.emptyHistoryContainer.visibility = View.GONE
+                val cardMode = binding.switchCardViewMode.isChecked
+                binding.recyclerHistory.visibility = if (cardMode) View.VISIBLE else View.GONE
+                binding.scrollPlainText.visibility = if (cardMode) View.GONE else View.VISIBLE
+            }
         }
     }
 
@@ -583,6 +693,39 @@ class HistoryFragment : Fragment() {
                 val total = rounds.size
                 rounds.forEachIndexed { index, round ->
                     // Rounds are sorted newest-first; label chronological round numbers (#total .. #1)
+                    val roundNum = total - index
+                    append(round.toCopyableText(rowNumber = roundNum))
+                    append("\n\n")
+                }
+            }.trimEnd()
+        }
+
+        fun buildLucky28ExportText(
+            rounds: List<Lucky28Round>,
+            brain: Lucky28BrainState
+        ): String {
+            return buildString {
+                append("=== ChametAutoLogger Lucky 28 (0-27) Export ===\n")
+                append(
+                    String.format(
+                        Locale.US,
+                        "Total Rounds: %d | Top-8 Hit: %.1f%% (%d/%d) | Top-1 Hit: %.1f%% (%d/%d) | Red-Safe Clean: %d | Streak: %d (Best %d)\n",
+                        rounds.size,
+                        brain.top8AccuracyPercent,
+                        brain.top8HitCount,
+                        brain.evaluatedCount,
+                        brain.top1AccuracyPercent,
+                        brain.top1HitCount,
+                        brain.evaluatedCount,
+                        brain.redAvoidedSuccessCount,
+                        brain.currentStreak,
+                        brain.bestStreak
+                    )
+                )
+                append("Learned Weights: ${brain.toWeightsSummary()}\n")
+                append("------------------------------------------------------------\n")
+                val total = rounds.size
+                rounds.forEachIndexed { index, round ->
                     val roundNum = total - index
                     append(round.toCopyableText(rowNumber = roundNum))
                     append("\n\n")

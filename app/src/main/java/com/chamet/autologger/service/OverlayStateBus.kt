@@ -3,6 +3,11 @@ package com.chamet.autologger.service
 import com.chamet.autologger.ai.AiPredictionResult
 import com.chamet.autologger.ai.council.CouncilAnalysisSnapshot
 import com.chamet.autologger.domain.model.AiBrainState
+import com.chamet.autologger.domain.model.AppGameMode
+import com.chamet.autologger.domain.model.Lucky28BrainState
+import com.chamet.autologger.domain.model.Lucky28FrameAnalysis
+import com.chamet.autologger.domain.model.Lucky28PredictionResult
+import com.chamet.autologger.domain.model.Lucky28Round
 import com.chamet.autologger.domain.model.TrackType
 import com.chamet.autologger.domain.model.VehicleType
 import com.chamet.autologger.ocr.FrameStatus
@@ -16,6 +21,8 @@ data class OverlayServiceState(
     val isAutoCaptureEnabled: Boolean = false,
     val isDebugOcrEnabled: Boolean = false,
     val isScanning: Boolean = false,
+    val gameMode: AppGameMode = AppGameMode.AUTO,
+    val resolvedActiveGameMode: AppGameMode = AppGameMode.RACE,
     val status: FrameStatus = FrameStatus.NO_RACE_DETECTED,
     val statusMessage: String = "Overlay stopped",
     val activeTrack: TrackType? = null,
@@ -42,7 +49,14 @@ data class OverlayServiceState(
     val speedCarProbabilities: Map<VehicleType, Double> = emptyMap(),
     val speedScores: Map<VehicleType, Double> = emptyMap(),
     val hiddenTrackPrediction: com.chamet.autologger.ai.HiddenTrackPredictionResult? = null,
-    val calibratedPrediction: com.chamet.autologger.ai.CalibratedPredictionResult? = null
+    val calibratedPrediction: com.chamet.autologger.ai.CalibratedPredictionResult? = null,
+    val lucky28BrainState: Lucky28BrainState = Lucky28BrainState(),
+    val lucky28Frame: Lucky28FrameAnalysis? = null,
+    val lucky28Prediction: Lucky28PredictionResult? = null,
+    val lucky28RoundRedNumbers: List<Int> = emptyList(),
+    val lucky28LiveRedNumbers: List<Int> = emptyList(),
+    val lucky28LastLoggedRound: Lucky28Round? = null,
+    val lucky28CapturedFramesInRound: Int = 0
 )
 
 object OverlayStateBus {

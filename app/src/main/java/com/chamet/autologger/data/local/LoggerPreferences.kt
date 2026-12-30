@@ -2,6 +2,7 @@ package com.chamet.autologger.data.local
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.chamet.autologger.domain.model.AppGameMode
 
 class LoggerPreferences(context: Context) {
 
@@ -14,7 +15,14 @@ class LoggerPreferences(context: Context) {
 
     var autoCaptureIntervalMs: Long
         get() = prefs.getLong(KEY_INTERVAL_MS, DEFAULT_INTERVAL_MS)
-        set(value) = prefs.edit().putLong(KEY_INTERVAL_MS, value.coerceIn(1500L, 15000L)).apply()
+        set(value) = prefs.edit().putLong(KEY_INTERVAL_MS, value.coerceIn(1000L, 15000L)).apply()
+
+    var gameMode: AppGameMode
+        get() {
+            val raw = prefs.getString(KEY_GAME_MODE, AppGameMode.AUTO.name)
+            return AppGameMode.entries.firstOrNull { it.name == raw } ?: AppGameMode.AUTO
+        }
+        set(value) = prefs.edit().putString(KEY_GAME_MODE, value.name).apply()
 
     var debugOcrOverlayEnabled: Boolean
         get() = prefs.getBoolean(KEY_DEBUG_OCR_OVERLAY, false)
@@ -44,6 +52,7 @@ class LoggerPreferences(context: Context) {
         private const val PREFS_NAME = "chamet_logger_prefs"
         private const val KEY_AUTO_CAPTURE = "auto_capture_enabled"
         private const val KEY_INTERVAL_MS = "auto_capture_interval_ms"
+        private const val KEY_GAME_MODE = "app_game_mode"
         private const val KEY_DEBUG_OCR_OVERLAY = "debug_ocr_overlay_enabled"
         private const val KEY_CONTRAST_ENHANCEMENT = "contrast_enhancement_enabled"
         private const val KEY_OVERLAY_X = "overlay_x"

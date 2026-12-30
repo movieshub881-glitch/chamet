@@ -11,7 +11,9 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.chamet.autologger.ChametAutoLoggerApp
 import com.chamet.autologger.R
 import com.chamet.autologger.databinding.ActivityMainBinding
+import com.chamet.autologger.domain.model.AppGameMode
 import com.chamet.autologger.service.OverlayStateBus
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 class MainActivity : AppCompatActivity() {
@@ -93,8 +95,18 @@ class MainActivity : AppCompatActivity() {
     private fun observeRoundCount() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                app.repository.observeRoundCount().collect { count ->
-                    binding.txtHeaderCount.text = if (count == 1) "1 log" else "$count logs"
+                combine(
+                    app.repository.observeRoundCount(),
+                    app.repository.observeLucky28RoundCount()
+                ) { raceCount, l28Count ->
+                    raceCount to l28Count
+                }.collect { (raceCount, l28Count) ->
+                    binding.txtHeaderCount.text = when {
+                        l28Count > 0 && raceCount > 0 -> "$raceCount R • $l28Count L28"
+                        l28Count > 0 -> "$l28Count L28"
+                        raceCount == 1 -> "1 log"
+                        else -> "$raceCount logs"
+                    }
                 }
             }
         }
@@ -104,6 +116,19 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 OverlayStateBus.state.collect { state ->
+                    if (state.resolvedActiveGameMode == AppGameMode.LUCKY_28) {
+                        val l28 = state.lucky28Prediction
+                        val topStr = l28?.predictedNumbers?.take(4)?.joinToString(",")
+                        binding.txtMainActiveProviderPill.text = if (!topStr.isNullOrBlank()) {
+                            "Lucky 28 • Top: [$topStr] • Excl ${l28.roundRedExcluded.size} Red"
+                        } else {
+                            "Lucky 28 (0-27) • Red-Line Exclusion Active"
+                        }
+                        binding.txtMainActiveProviderPill.setTextColor(
+                            ContextCompat.getColor(this@MainActivity, R.color.accent_emerald)
+                        )
+                        return@collect
+                    }
                     val calPred = state.calibratedPrediction
                     val council = state.councilSnapshot
                     if (calPred != null) {
@@ -131,7 +156,7 @@ class MainActivity : AppCompatActivity() {
                         )
                     } else if (state.isServiceRunning) {
                         binding.txtMainActiveProviderPill.text =
-                            "11-AI Council & Speed Engine Active"
+                            "11-AI Council & Lucky 28 Engine Active"
                         binding.txtMainActiveProviderPill.setTextColor(
                             ContextCompat.getColor(this@MainActivity, R.color.accent_emerald)
                         )
@@ -145,7 +170,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun refreshTopAiPillIdle() {
         binding.txtMainActiveProviderPill.text =
-            "11-AI Council + Stacking Judge • 100% Offline"
+            "11-AI Council + Lucky 28 (0-27) • 100% Offline"
         binding.txtMainActiveProviderPill.setTextColor(
             ContextCompat.getColor(this, R.color.accent_cyan)
         )

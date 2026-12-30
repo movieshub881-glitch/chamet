@@ -17,8 +17,10 @@ import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.SeekBar
+import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.Fragment
@@ -28,8 +30,12 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.chamet.autologger.ChametAutoLoggerApp
 import com.chamet.autologger.R
 import com.chamet.autologger.databinding.FragmentDashboardBinding
+import com.chamet.autologger.domain.model.AppGameMode
+import com.chamet.autologger.domain.model.Lucky28FrameAnalysis
 import com.chamet.autologger.domain.model.TrackType
 import com.chamet.autologger.domain.model.VehicleType
+import com.chamet.autologger.ocr.BitmapPreprocessor
+import com.chamet.autologger.ocr.MlKitTextScanner
 import com.chamet.autologger.ocr.TrackBarAnalyzer
 import com.chamet.autologger.ocr.TrackBarCalibration
 import com.chamet.autologger.ocr.TrackBarSegmentType
@@ -53,8 +59,10 @@ class DashboardFragment : Fragment() {
     private val calibrationStore by lazy { TrackBarAnalyzer.CalibrationStore(requireContext()) }
     private var calibrationImageUri: Uri? = null
     private var calibrationStripBitmap: Bitmap? = null
+    private var l28Scanner: MlKitTextScanner? = null
 
     private var isUpdatingSwitches = false
+    private var isUpdatingModeSpinner = false
     private var pendingProjectionRequestAfterNotification = false
 
     private val overlayPermissionLauncher = registerForActivityResult(
@@ -105,6 +113,14 @@ class DashboardFragment : Fragment() {
         }
     }
 
+    private val l28ScreenshotLauncher = registerForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            analyzeLucky28StaticScreenshot(uri)
+        }
+    }
+
     override fun onCreateView(
         inflater: LayoutInflater,
         container: ViewGroup?,
@@ -116,9 +132,11 @@ class DashboardFragment : Fragment() {
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
+        l28Scanner = MlKitTextScanner()
         setupControls()
         setupTrackBarCalibration()
         setupAiSandbox()
+        setupLucky28DashboardCard()
         observeOverlayState()
         observeBrainState()
         updatePermissionLabels()
@@ -133,11 +151,40 @@ class DashboardFragment : Fragment() {
         _binding?.imgTrackBarPreview?.setImageDrawable(null)
         calibrationStripBitmap?.let { if (!it.isRecycled) it.recycle() }
         calibrationStripBitmap = null
+        l28Scanner?.close()
+        l28Scanner = null
         _binding = null
         super.onDestroyView()
     }
 
     private fun setupControls() {
+        val modes = AppGameMode.entries
+        val modeLabels = modes.map { it.displayName }
+        binding.spinnerGameMode.adapter =
+            ArrayAdapter(requireContext(), android.R.layout.simple_spinner_dropdown_item, modeLabels)
+        isUpdatingModeSpinner = true
+        binding.spinnerGameMode.setSelection(app.preferences.gameMode.ordinal)
+        isUpdatingModeSpinner = false
+        binding.spinnerGameMode.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, v: View?, position: Int, id: Long) {
+                if (isUpdatingModeSpinner) return
+                val selected = modes.getOrNull(position) ?: AppGameMode.AUTO
+                app.preferences.gameMode = selected
+                if (OverlayStateBus.state.value.isServiceRunning) {
+                    OverlayCaptureService.setGameMode(requireContext(), selected)
+                } else {
+                    OverlayStateBus.update {
+                        it.copy(
+                            gameMode = selected,
+                            resolvedActiveGameMode = if (selected == AppGameMode.LUCKY_28) AppGameMode.LUCKY_28 else AppGameMode.RACE
+                        )
+                    }
+                }
+            }
+
+            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+        }
+
         binding.btnGrantOverlay.setOnClickListener {
             val intent = Intent(
                 Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
@@ -265,6 +312,23 @@ class DashboardFragment : Fragment() {
                 }
             }
         }
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                app.repository.observeLucky28BrainState().collect { l28 ->
+                    binding.txtDashboardL28BrainStats.text = String.format(
+                        Locale.US,
+                        "Top-8 Hit: %.1f%% (%d/%d) | Top-1: %.1f%% | Streak: %d | Red Clean: %d",
+                        l28.top8AccuracyPercent,
+                        l28.top8HitCount,
+                        l28.evaluatedCount,
+                        l28.top1AccuracyPercent,
+                        l28.currentStreak,
+                        l28.redAvoidedSuccessCount
+                    )
+                    binding.txtDashboardL28Weights.text = l28.toWeightsSummary()
+                }
+            }
+        }
     }
 
     private fun observeOverlayState() {
@@ -275,7 +339,9 @@ class DashboardFragment : Fragment() {
                         append("Service: ")
                         append(if (state.isServiceRunning) "RUNNING" else "STOPPED")
                         if (state.hasMediaProjection) append(" • Capture Active")
-                        if (state.isAutoCaptureEnabled) append(" • Auto 3s ON")
+                        if (state.isAutoCaptureEnabled) {
+                            append(if (state.resolvedActiveGameMode == AppGameMode.LUCKY_28) " • Auto 1.2s ON" else " • Auto 3s ON")
+                        }
                     }
 
                     binding.btnToggleOverlay.text = if (state.isServiceRunning) {
@@ -300,6 +366,15 @@ class DashboardFragment : Fragment() {
                     binding.switchContrastPreprocess.isChecked =
                         app.preferences.contrastEnhancementEnabled
                     isUpdatingSwitches = false
+
+                    val expectedSpinnerIdx = state.gameMode.ordinal
+                    if (binding.spinnerGameMode.selectedItemPosition != expectedSpinnerIdx) {
+                        isUpdatingModeSpinner = true
+                        binding.spinnerGameMode.setSelection(expectedSpinnerIdx)
+                        isUpdatingModeSpinner = false
+                    }
+
+                    renderLucky28DashboardState(state)
 
                     val trackSlotStr = if (state.activeTrack != null) {
                         "${state.activeTrack.name} Slot ${state.activeSlot ?: "?"}"
@@ -358,6 +433,226 @@ class DashboardFragment : Fragment() {
                     } else {
                         binding.txtLivePredictionSummary.text =
                             "AI Prediction will appear here when a track and 3 vehicles are detected."
+                    }
+                }
+            }
+        }
+    }
+
+    private fun renderLucky28DashboardState(state: com.chamet.autologger.service.OverlayServiceState) {
+        val redNums = state.lucky28RoundRedNumbers
+        binding.txtDashboardL28RedExcluded.text = if (redNums.isEmpty()) {
+            "RED EXCLUDED (NEVER PREDICT): None yet"
+        } else {
+            "RED EXCLUDED (${redNums.size}): ${redNums.joinToString(", ")}"
+        }
+
+        val l28Pred = state.lucky28Prediction
+        val logged = state.lucky28LastLoggedRound
+        if (l28Pred != null && l28Pred.top8Predictions.isNotEmpty()) {
+            binding.txtDashboardL28Top8Output.text = buildString {
+                append("${l28Pred.summaryLine} (${l28Pred.confidenceLabel})\n")
+                append("TOP 8: ${l28Pred.predictedNumbers.joinToString(", ")}\n")
+                l28Pred.top8Predictions.forEachIndexed { idx, item ->
+                    append(
+                        String.format(
+                            Locale.US,
+                            "#%d [%2d] %5.1f%% (%s) • %s\n",
+                            idx + 1,
+                            item.number,
+                            item.winProbabilityPercent,
+                            item.tagLabel,
+                            item.reasonTag
+                        )
+                    )
+                }
+                if (logged != null) {
+                    append("LAST RESULT: ${logged.digitsEquation} -> ${logged.hitMissStatus}")
+                }
+            }.trim()
+        } else if (logged != null) {
+            binding.txtDashboardL28Top8Output.text =
+                "RESULT LOGGED: ${logged.digitsEquation} (${logged.sideTag}/${logged.parityTag}) • ${logged.hitMissStatus}"
+        } else {
+            binding.txtDashboardL28Top8Output.text =
+                "TOP 8 SAFE PREDICTIONS: Start overlay Auto 1.2s over Lucky 28 or pick a screenshot below."
+        }
+    }
+
+    private fun setupLucky28DashboardCard() {
+        binding.btnL28TestScreenshot.setOnClickListener {
+            l28ScreenshotLauncher.launch("image/*")
+        }
+
+        binding.btnL28DashboardReset.setOnClickListener {
+            synchronized(app.lucky28SessionTracker) {
+                app.lucky28SessionTracker.resetRound()
+            }
+            OverlayStateBus.update {
+                it.copy(
+                    statusMessage = "L28 Round reset",
+                    lucky28Prediction = null,
+                    lucky28RoundRedNumbers = emptyList(),
+                    lucky28LiveRedNumbers = emptyList(),
+                    lucky28LastLoggedRound = null,
+                    lucky28CapturedFramesInRound = 0
+                )
+            }
+            Toast.makeText(requireContext(), "Lucky 28 round reset", Toast.LENGTH_SHORT).show()
+        }
+
+        binding.btnL28LogManual.setOnClickListener {
+            val raw = binding.editL28ManualSum.text?.toString()?.trim().orEmpty()
+            val sum = raw.toIntOrNull()
+            if (sum == null || sum !in 0..27) {
+                Toast.makeText(requireContext(), "Enter a valid winner number (0–27)", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            viewLifecycleOwner.lifecycleScope.launch {
+                val history = withContext(Dispatchers.IO) { app.repository.getLucky28RoundsOnce() }
+                val brain = withContext(Dispatchers.IO) { app.repository.getLucky28BrainStateOnce() }
+                val update = withContext(Dispatchers.Default) {
+                    synchronized(app.lucky28SessionTracker) {
+                        app.lucky28SessionTracker.logManualWinner(sum, history, brain)
+                    }
+                } ?: return@launch
+                update.loggedRound?.let { round ->
+                    withContext(Dispatchers.IO) { app.repository.insertLucky28Round(round) }
+                }
+                update.updatedBrainState?.let { updated ->
+                    withContext(Dispatchers.IO) { app.repository.saveLucky28BrainState(updated) }
+                }
+                OverlayStateBus.update { prev ->
+                    prev.copy(
+                        resolvedActiveGameMode = AppGameMode.LUCKY_28,
+                        statusMessage = update.statusMessage,
+                        lucky28LastLoggedRound = update.loggedRound,
+                        lucky28BrainState = update.updatedBrainState ?: prev.lucky28BrainState
+                    )
+                }
+                binding.editL28ManualSum.text?.clear()
+                Toast.makeText(requireContext(), update.statusMessage, Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun analyzeLucky28StaticScreenshot(uri: Uri) {
+        val scanner = l28Scanner ?: return
+        viewLifecycleOwner.lifecycleScope.launch {
+            val rawBitmap = withContext(Dispatchers.IO) {
+                try {
+                    requireContext().contentResolver.openInputStream(uri)?.use { stream ->
+                        BitmapFactory.decodeStream(stream)
+                    }
+                } catch (_: Throwable) {
+                    null
+                }
+            }
+            if (rawBitmap == null) {
+                Toast.makeText(requireContext(), "Could not load selected screenshot", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+
+            var framePair: BitmapPreprocessor.PreparedFramePair? = null
+            try {
+                framePair = withContext(Dispatchers.Default) {
+                    BitmapPreprocessor.prepareFrameBitmaps(
+                        source = rawBitmap,
+                        cropSystemBars = true,
+                        enhanceContrast = app.preferences.contrastEnhancementEnabled
+                    )
+                }
+                if (!rawBitmap.isRecycled) rawBitmap.recycle()
+
+                val doc = scanner.recognizeDocument(framePair.ocrBitmap)
+                val cachedGeom = synchronized(app.lucky28SessionTracker) {
+                    app.lucky28SessionTracker.getCachedGeometryFor(framePair.colorBitmap.width, framePair.colorBitmap.height)
+                }
+                var meta = withContext(Dispatchers.Default) {
+                    app.lucky28OcrParser.parse(doc, cachedGeom)
+                }
+                if (framePair.ocrBitmap !== framePair.colorBitmap &&
+                    (!meta.isBettingGridVisible && !meta.isResultScreenVisible)
+                ) {
+                    val rawDoc = scanner.recognizeDocument(framePair.colorBitmap)
+                    val rawMeta = withContext(Dispatchers.Default) {
+                        app.lucky28OcrParser.parse(rawDoc, cachedGeom)
+                    }
+                    if (rawMeta.isResultScreenVisible || rawMeta.isBettingGridVisible) {
+                        meta = rawMeta
+                    }
+                }
+
+                val gridScan = if (meta.isBettingGridVisible && meta.gridGeometry != null) {
+                    withContext(Dispatchers.Default) {
+                        app.lucky28GridAnalyzer.analyzeBitmap(
+                            bitmap = framePair.colorBitmap,
+                            geometry = meta.gridGeometry!!
+                        )
+                    }
+                } else {
+                    null
+                }
+
+                val frameAnalysis = Lucky28FrameAnalysis(
+                    isLucky28Screen = meta.isLucky28Screen,
+                    isBettingGridVisible = meta.isBettingGridVisible,
+                    isResultScreenVisible = meta.isResultScreenVisible,
+                    countdownSeconds = meta.countdownSeconds,
+                    playerCount = meta.playerCount,
+                    poolDiamonds = meta.poolDiamonds,
+                    roomTier = meta.roomTier,
+                    cells = gridScan?.cells.orEmpty(),
+                    liveRedNumbers = gridScan?.liveRedNumbers.orEmpty(),
+                    resultDigits = meta.resultDigits,
+                    resultSum = meta.resultSum,
+                    resultTags = meta.resultTags,
+                    winnersCount = meta.winnersCount,
+                    gridConfidencePercent = meta.gridConfidencePercent,
+                    gridGeometry = meta.gridGeometry,
+                    diagnosticSummary = meta.debugSummary,
+                    rawOcrText = meta.rawText
+                )
+
+                val history = withContext(Dispatchers.IO) { app.repository.getLucky28RoundsOnce() }
+                val brain = withContext(Dispatchers.IO) { app.repository.getLucky28BrainStateOnce() }
+                val update = withContext(Dispatchers.Default) {
+                    synchronized(app.lucky28SessionTracker) {
+                        app.lucky28SessionTracker.processFrame(
+                            frame = frameAnalysis,
+                            frameWidth = framePair.colorBitmap.width,
+                            frameHeight = framePair.colorBitmap.height,
+                            history = history,
+                            brainState = brain
+                        )
+                    }
+                }
+                update.loggedRound?.let { round ->
+                    withContext(Dispatchers.IO) { app.repository.insertLucky28Round(round) }
+                }
+                update.updatedBrainState?.let { updated ->
+                    withContext(Dispatchers.IO) { app.repository.saveLucky28BrainState(updated) }
+                }
+
+                OverlayStateBus.update { prev ->
+                    prev.copy(
+                        resolvedActiveGameMode = AppGameMode.LUCKY_28,
+                        statusMessage = update.statusMessage,
+                        lucky28Frame = update.frameAnalysis,
+                        lucky28Prediction = update.prediction ?: prev.lucky28Prediction,
+                        lucky28RoundRedNumbers = update.roundRedNumbers,
+                        lucky28LiveRedNumbers = update.liveRedNumbers,
+                        lucky28LastLoggedRound = update.loggedRound ?: prev.lucky28LastLoggedRound,
+                        lucky28BrainState = update.updatedBrainState ?: prev.lucky28BrainState,
+                        lucky28CapturedFramesInRound = update.capturedFramesInRound
+                    )
+                }
+            } finally {
+                if (!rawBitmap.isRecycled) rawBitmap.recycle()
+                framePair?.let { pair ->
+                    if (!pair.ocrBitmap.isRecycled) pair.ocrBitmap.recycle()
+                    if (pair.colorBitmap !== pair.ocrBitmap && !pair.colorBitmap.isRecycled) {
+                        pair.colorBitmap.recycle()
                     }
                 }
             }

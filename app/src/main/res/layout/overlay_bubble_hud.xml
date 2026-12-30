@@ -69,6 +69,24 @@
                 android:textSize="12sp"
                 android:textStyle="bold" />
 
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnOverlayModeToggle"
+                style="@style/Widget.Material3.Button.TonalButton"
+                android:layout_width="wrap_content"
+                android:layout_height="24dp"
+                android:layout_marginEnd="4dp"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:minWidth="0dp"
+                android:minHeight="0dp"
+                android:paddingHorizontal="7dp"
+                android:text="AUTO"
+                android:textColor="@color/accent_cyan"
+                android:textSize="9sp"
+                android:textStyle="bold"
+                app:backgroundTint="@color/bg_surface_elevated"
+                app:cornerRadius="6dp" />
+
             <ImageButton
                 android:id="@+id/btnOverlayMinimize"
                 android:layout_width="28dp"
@@ -177,7 +195,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="32dp"
                         android:layout_marginStart="4dp"
-                        android:text="3s"
+                        android:text="Auto"
                         android:textColor="@color/text_primary"
                         android:textSize="10sp" />
 
@@ -190,6 +208,13 @@
                         android:textColor="@color/text_secondary"
                         android:textSize="10sp" />
                 </LinearLayout>
+
+                <!-- Race Mode Section -->
+                <LinearLayout
+                    android:id="@+id/raceHudSection"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical">
 
                 <!-- Track + Slot & 1-Tap Manual Override Chips -->
                 <LinearLayout
@@ -913,6 +938,284 @@
                             android:textSize="9sp" />
                     </LinearLayout>
                 </LinearLayout>
+                </LinearLayout><!-- end raceHudSection -->
+
+                <!-- Lucky 28 (0-27) Mode Section -->
+                <LinearLayout
+                    android:id="@+id/lucky28HudSection"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:orientation="vertical"
+                    android:visibility="gone">
+
+                    <!-- Meta Strip: Timer, Pool, Captured Frames & Reset -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:background="@color/bg_surface_elevated"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
+                        android:paddingHorizontal="6dp"
+                        android:paddingVertical="4dp">
+
+                        <TextView
+                            android:id="@+id/txtL28Meta"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:ellipsize="end"
+                            android:maxLines="1"
+                            android:text="L28 • Timer: -- • Frames: 0"
+                            android:textColor="@color/accent_cyan"
+                            android:textSize="9.5sp"
+                            android:textStyle="bold" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnL28ResetRound"
+                            style="@style/Widget.Material3.Button.OutlinedButton"
+                            android:layout_width="wrap_content"
+                            android:layout_height="22dp"
+                            android:layout_marginStart="4dp"
+                            android:insetTop="0dp"
+                            android:insetBottom="0dp"
+                            android:minWidth="0dp"
+                            android:minHeight="0dp"
+                            android:paddingHorizontal="6dp"
+                            android:text="Reset Rnd"
+                            android:textColor="@color/accent_amber"
+                            android:textSize="8.5sp"
+                            app:cornerRadius="6dp"
+                            app:strokeColor="@color/accent_amber" />
+                    </LinearLayout>
+
+                    <!-- Red-Marked Numbers Blacklist Box -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:background="@color/bg_primary"
+                        android:orientation="vertical"
+                        android:padding="6dp">
+
+                        <TextView
+                            android:id="@+id/txtL28RedHeader"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="RED EXCLUDED (NEVER PREDICT)"
+                            android:textColor="@color/accent_rose"
+                            android:textSize="8.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/txtL28RedNumbers"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="2dp"
+                            android:fontFamily="monospace"
+                            android:text="Round Red (0): scanning..."
+                            android:textColor="@color/accent_rose"
+                            android:textSize="10sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <!-- Top 8 Safe Predictions Header -->
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="5dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <TextView
+                            android:id="@+id/txtL28TopTitle"
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:ellipsize="end"
+                            android:maxLines="1"
+                            android:text="TOP 8 SAFE NUMBERS"
+                            android:textColor="@color/accent_emerald"
+                            android:textSize="10.5sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/txtL28ConfidenceEdge"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:maxLines="1"
+                            android:text="IDLE"
+                            android:textColor="@color/accent_amber"
+                            android:textSize="9sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <TextView
+                        android:id="@+id/txtL28EdgeSummary"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="1dp"
+                        android:ellipsize="end"
+                        android:maxLines="2"
+                        android:text="Scan Lucky 28 screen (0-27) to track red marks &amp; compute Top 8."
+                        android:textColor="@color/text_secondary"
+                        android:textSize="9sp" />
+
+                    <!-- 2x4 Grid of Top 8 Predicted Numbers -->
+                    <LinearLayout
+                        android:id="@+id/l28Top8Grid"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:orientation="vertical"
+                        android:visibility="gone">
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:id="@+id/txtL28Pick1"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_council_pill_green"
+                                android:gravity="center"
+                                android:maxLines="1"
+                                android:paddingVertical="5dp"
+                                android:text="#1 --"
+                                android:textColor="@color/accent_emerald"
+                                android:textSize="10.5sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/txtL28Pick2"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="3dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_council_pill_green"
+                                android:gravity="center"
+                                android:maxLines="1"
+                                android:paddingVertical="5dp"
+                                android:text="#2 --"
+                                android:textColor="@color/accent_emerald"
+                                android:textSize="10.5sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/txtL28Pick3"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="3dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_council_pill_green"
+                                android:gravity="center"
+                                android:maxLines="1"
+                                android:paddingVertical="5dp"
+                                android:text="#3 --"
+                                android:textColor="@color/accent_cyan"
+                                android:textSize="10.5sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/txtL28Pick4"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="3dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_council_pill_green"
+                                android:gravity="center"
+                                android:maxLines="1"
+                                android:paddingVertical="5dp"
+                                android:text="#4 --"
+                                android:textColor="@color/accent_cyan"
+                                android:textSize="10.5sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="3dp"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:id="@+id/txtL28Pick5"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_council_pill_amber"
+                                android:gravity="center"
+                                android:maxLines="1"
+                                android:paddingVertical="5dp"
+                                android:text="#5 --"
+                                android:textColor="@color/text_primary"
+                                android:textSize="10sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/txtL28Pick6"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="3dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_council_pill_amber"
+                                android:gravity="center"
+                                android:maxLines="1"
+                                android:paddingVertical="5dp"
+                                android:text="#6 --"
+                                android:textColor="@color/text_primary"
+                                android:textSize="10sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/txtL28Pick7"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="3dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_council_pill_amber"
+                                android:gravity="center"
+                                android:maxLines="1"
+                                android:paddingVertical="5dp"
+                                android:text="#7 --"
+                                android:textColor="@color/text_secondary"
+                                android:textSize="10sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/txtL28Pick8"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="3dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_council_pill_amber"
+                                android:gravity="center"
+                                android:maxLines="1"
+                                android:paddingVertical="5dp"
+                                android:text="#8 --"
+                                android:textColor="@color/text_secondary"
+                                android:textSize="10sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+                    </LinearLayout>
+
+                    <TextView
+                        android:id="@+id/txtL28ResultBanner"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:background="@color/bg_surface_elevated"
+                        android:paddingHorizontal="6dp"
+                        android:paddingVertical="4dp"
+                        android:text="RESULT: --"
+                        android:textColor="@color/accent_emerald"
+                        android:textSize="10.5sp"
+                        android:textStyle="bold"
+                        android:visibility="gone" />
+                </LinearLayout>
 
                 <!-- Collapsible OCR Debug Panel -->
                 <LinearLayout
@@ -988,6 +1291,7 @@
             android:orientation="horizontal">
 
             <LinearLayout
+                android:id="@+id/raceQuickSaveSection"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
@@ -1070,6 +1374,41 @@
                         app:backgroundTint="@color/bg_surface_elevated"
                         app:cornerRadius="7dp" />
                 </LinearLayout>
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/lucky28QuickFooter"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:visibility="gone">
+
+                <TextView
+                    android:id="@+id/txtL28FooterHint"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:text="Auto-logs on result (a+b+c=sum)"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="9sp" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnL28CopyTop8"
+                    style="@style/Widget.Material3.Button.TonalButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="28dp"
+                    android:insetTop="0dp"
+                    android:insetBottom="0dp"
+                    android:minWidth="0dp"
+                    android:paddingHorizontal="8dp"
+                    android:text="Copy Top 8"
+                    android:textSize="9.5sp"
+                    app:backgroundTint="@color/bg_surface_elevated"
+                    app:cornerRadius="7dp" />
             </LinearLayout>
 
             <!-- Bottom-Right Drag-to-Resize Grip -->

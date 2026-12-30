@@ -310,6 +310,16 @@
     </LinearLayout>
 
     <com.google.android.material.switchmaterial.SwitchMaterial
+        android:id="@+id/switchHistoryLucky28Mode"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="2dp"
+        android:checked="false"
+        android:text="Show Lucky 28 (0-27) Logs &amp; Learned Weights (Default: Race Logs)"
+        android:textColor="@color/accent_cyan"
+        android:textSize="12sp" />
+
+    <com.google.android.material.switchmaterial.SwitchMaterial
         android:id="@+id/switchCardViewMode"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
